@@ -381,7 +381,7 @@ function toPerson(profile: SocialProfile): Person {
     lookingFor: profile.lookingFor,
     lifestyle: profile.lifestyle,
     proposedActivities: profile.proposedActivities,
-    isDemo: false,
+    isDemo: profile.isDemo ?? false,
   };
 }
 
@@ -429,6 +429,8 @@ function BolingoApp() {
   const [liveProfiles, setLiveProfiles] = useState<SocialProfile[]>([]);
   const [isDiscoverable, setIsDiscoverable] = useState(false);
   const [accountDataReady, setAccountDataReady] = useState(false);
+  const [accountLoadError, setAccountLoadError] = useState('');
+  const [accountLoadAttempt, setAccountLoadAttempt] = useState(0);
   const [liveMatches, setLiveMatches] = useState<MatchSummary[]>([]);
   const [incomingLikesCount, setIncomingLikesCount] = useState(0);
   const [incomingLikers, setIncomingLikers] = useState<SocialProfile[]>([]);
@@ -500,11 +502,13 @@ function BolingoApp() {
   useEffect(() => {
     if (!authUserId || hasEnteredDemo) {
       setAccountDataReady(false);
+      setAccountLoadError('');
       return;
     }
 
     let active = true;
     setAccountDataReady(false);
+    setAccountLoadError('');
     Promise.all([
       loadMyProfile(authUserId),
       loadDiscoverableProfiles(authUserId),
@@ -535,19 +539,18 @@ function BolingoApp() {
       })
       .catch((error: unknown) => {
         if (active) {
-          setNotice(
+          setAccountLoadError(
             error instanceof Error
-              ? `Impossible de charger ton compte : ${error.message}`
+              ? error.message
               : 'Impossible de charger ton compte Supabase.',
           );
-          setAccountDataReady(true);
         }
       });
 
     return () => {
       active = false;
     };
-  }, [authUserId, hasEnteredDemo]);
+  }, [authUserId, hasEnteredDemo, accountLoadAttempt]);
 
   useEffect(() => {
     if (!isRealAccount || !accountDataReady || !authUserId) {
@@ -997,6 +1000,15 @@ function BolingoApp() {
     target: Person,
     kind: 'Like' | 'Super like' = 'Like',
   ): Promise<boolean> => {
+    if (isRealAccount && target.isDemo === true) {
+      advanceDiscovery(
+        true,
+        `${target.name} est un profil test : le like n’est pas enregistré.`,
+      );
+      setTimeout(() => setNotice(''), 4000);
+      return true;
+    }
+
     if (isRealAccount) {
       try {
         const result = await submitLike(
@@ -1208,7 +1220,7 @@ function BolingoApp() {
             alreadyReported={reportedProfileIds.includes(safetyFlow.person.id)}
             onBack={() => setSafetyFlow(null)}
             onReport={async (reason) => {
-              if (isRealAccount) {
+              if (isRealAccount && safetyFlow.person.isDemo !== true) {
                 try {
                   const { error } = await getSupabaseClient()
                     .from('user_reports')
@@ -1234,7 +1246,7 @@ function BolingoApp() {
               );
               setSafetyFlow(null);
               setNotice(
-                isRealAccount
+                isRealAccount && safetyFlow.person.isDemo !== true
                   ? `Signalement « ${reason} » transmis à Bolingo.`
                   : `Signalement « ${reason} » noté dans cette démo uniquement. Il n’a pas été transmis.`,
               );
@@ -1242,7 +1254,11 @@ function BolingoApp() {
             }}
             onBlock={async () => {
               const blockedId = safetyFlow.person.id;
-              if (isRealAccount && authUserId) {
+              if (
+                isRealAccount &&
+                authUserId &&
+                safetyFlow.person.isDemo !== true
+              ) {
                 const { error } = await getSupabaseClient()
                   .from('user_blocks')
                   .insert({ blocker_id: authUserId, blocked_id: blockedId });
@@ -1271,13 +1287,28 @@ function BolingoApp() {
               setSelectedPerson(null);
               setSafetyFlow(null);
               setNotice(
-                isRealAccount
+                isRealAccount && safetyFlow.person.isDemo !== true
                   ? `${safetyFlow.person.name} a été bloqué(e).`
                   : `${safetyFlow.person.name} masqué(e) dans cette démo. Le blocage ne sera pas conservé après fermeture.`,
               );
               setTimeout(() => setNotice(''), 5000);
             }}
           />
+        ) : isRealAccount && accountLoadError ? (
+          <View style={styles.accountLoadError}>
+            <Text style={styles.emptyTitle}>Impossible de charger ton compte</Text>
+            <Text style={styles.emptyDescription}>
+              L’enregistrement est suspendu pour éviter d’écraser tes données.
+              {` Détail : ${accountLoadError}`}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setAccountLoadAttempt((attempt) => attempt + 1)}
+              style={styles.primaryButton}
+            >
+              <Text style={styles.primaryButtonText}>Réessayer</Text>
+            </Pressable>
+          </View>
         ) : isRealAccount && !accountDataReady ? (
           <View style={styles.emptyState}>
             <Text style={styles.emptyTitle}>Chargement de ton compte…</Text>
@@ -4801,6 +4832,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#F3E9E6',
+  },
+  accountLoadError: {
+    flex: 1,
+    justifyContent: 'center',
+    gap: 14,
+    paddingHorizontal: 24,
   },
   matchList: {
     gap: 9,

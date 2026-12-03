@@ -31,6 +31,7 @@ export type ProfilePhoto = {
 
 export type SocialProfile = {
   id: string;
+  isDemo?: boolean;
   name: string;
   age?: number;
   city: string;
@@ -77,6 +78,23 @@ type ProfileRow = {
   is_discoverable: boolean;
   likes_used: number;
   last_like_at: string | null;
+};
+
+type DemoProfileRow = {
+  id: string;
+  display_name: string;
+  age: number;
+  city: string;
+  bio: string;
+  occupation: string;
+  education: string;
+  height: string;
+  languages: string[];
+  interests: string[];
+  lifestyle: string[];
+  looking_for: string;
+  proposed_activities: ActivityOption[];
+  photo_urls: string[];
 };
 
 type PrivateProfileRow = {
@@ -143,6 +161,7 @@ function fromDatabaseBirthDate(value: string | null | undefined): string {
 function mapProfile(row: ProfileRow, photos: ProfilePhoto[] = []): SocialProfile {
   return {
     id: row.user_id,
+    isDemo: false,
     name: row.display_name,
     age: row.age ?? undefined,
     city: row.city,
@@ -156,6 +175,30 @@ function mapProfile(row: ProfileRow, photos: ProfilePhoto[] = []): SocialProfile
     lifestyle: row.lifestyle,
     proposedActivities: row.proposed_activities,
     photos,
+  };
+}
+
+function mapDemoProfile(row: DemoProfileRow): SocialProfile {
+  return {
+    id: row.id,
+    isDemo: true,
+    name: row.display_name,
+    age: row.age,
+    city: row.city,
+    bio: row.bio,
+    interests: row.interests,
+    occupation: row.occupation,
+    education: row.education,
+    height: row.height,
+    languages: row.languages,
+    lookingFor: row.looking_for,
+    lifestyle: row.lifestyle,
+    proposedActivities: row.proposed_activities,
+    photos: row.photo_urls.map((uri, index) => ({
+      id: `${row.id}-photo-${index}`,
+      path: '',
+      uri,
+    })),
   };
 }
 
@@ -352,19 +395,34 @@ export async function setProfileDiscoverability(
 export async function loadDiscoverableProfiles(
   currentUserId: string,
 ): Promise<SocialProfile[]> {
-  const { data, error } = await getSupabaseClient()
-    .from('profiles')
-    .select(
-      'user_id,display_name,age,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
-    )
-    .eq('is_discoverable', true)
-    .neq('user_id', currentUserId)
-    .order('created_at', { ascending: false });
+  const supabase = getSupabaseClient();
+  const [{ data, error }, { data: demoData, error: demoError }] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select(
+        'user_id,display_name,age,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+      )
+      .eq('is_discoverable', true)
+      .neq('user_id', currentUserId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('demo_profiles')
+      .select(
+        'id,display_name,age,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,photo_urls',
+      )
+      .eq('is_demo', true)
+      .order('created_at', { ascending: false }),
+  ]);
   throwIfError(error);
+  throwIfError(demoError);
 
   const rows = (data ?? []) as ProfileRow[];
+  const demoRows = (demoData ?? []) as DemoProfileRow[];
   const photoMap = await loadPhotos(rows.map((row) => row.user_id));
-  return rows.map((row) => mapProfile(row, photoMap.get(row.user_id)));
+  return [
+    ...rows.map((row) => mapProfile(row, photoMap.get(row.user_id))),
+    ...demoRows.map(mapDemoProfile),
+  ];
 }
 
 export async function uploadProfilePhotos(
