@@ -25,6 +25,8 @@ import { legalDocuments } from './legalDocuments';
 import { getSupabaseClient, isSupabaseConfigured } from './supabase/client';
 import {
   deleteProfilePhoto,
+  loadActivityProposalQueuePosition,
+  loadActivityProposals,
   loadDiscoverableProfiles,
   loadLikedProfileIds,
   loadMatches,
@@ -32,13 +34,16 @@ import {
   loadMyProfile,
   getAgeFromBirthDate,
   proposeMatchActivities,
+  respondToActivityProposal,
   reorderProfilePhotos,
   saveMyProfile,
   sendLike as submitLike,
   sendMessage,
   setProfileDiscoverability,
   uploadProfilePhotos,
+  type ActivityProposal,
   type ActivityOption,
+  type ActivitySelection,
   type ChatMessage,
   type EditableProfile,
   type MatchSummary,
@@ -73,11 +78,7 @@ type Person = {
 
 type MatchStage = 'options' | 'queue' | 'plus-options' | 'plus-queue';
 
-type MeetingSelection = {
-  activity: string;
-  day: string;
-  time: string;
-};
+type MeetingSelection = ActivitySelection;
 
 type SafetyFlow = {
   person: Person;
@@ -420,7 +421,10 @@ function BolingoApp() {
   } | null>(null);
   const [meetingSelections, setMeetingSelections] = useState<MeetingSelection[]>([]);
   const [activityProposalLoading, setActivityProposalLoading] = useState(false);
-  const [queuePosition, setQueuePosition] = useState(3);
+  const [queuePosition, setQueuePosition] = useState<number | null>(3);
+  const [activityProposals, setActivityProposals] = useState<ActivityProposal[]>([]);
+  const [activityProposalsLoading, setActivityProposalsLoading] = useState(false);
+  const [activityProposalResponseLoading, setActivityProposalResponseLoading] = useState(false);
   const [isPremium, setIsPremium] = useState(false);
   const [profilePhotoItems, setProfilePhotoItems] = useState<ProfilePhoto[]>([]);
   const [profileDetails, setProfileDetails] =
@@ -435,6 +439,7 @@ function BolingoApp() {
   const [incomingLikesCount, setIncomingLikesCount] = useState(0);
   const [incomingLikers, setIncomingLikers] = useState<SocialProfile[]>([]);
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [profileReturnToMatchId, setProfileReturnToMatchId] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
@@ -623,6 +628,95 @@ function BolingoApp() {
       void getSupabaseClient().removeChannel(channel);
     };
   }, [isRealAccount, activeMatchId]);
+
+  useEffect(() => {
+    if (!isRealAccount || !activeMatchId) {
+      setActivityProposals([]);
+      setActivityProposalsLoading(false);
+      return;
+    }
+
+    let active = true;
+    setActivityProposals([]);
+    setActivityProposalsLoading(true);
+    loadActivityProposals(activeMatchId)
+      .then((proposals) => {
+        if (active) {
+          setActivityProposals(proposals);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setNotice(
+            error instanceof Error
+              ? `Impossible de charger les propositions : ${error.message}`
+              : 'Impossible de charger les propositions.',
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setActivityProposalsLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isRealAccount, activeMatchId]);
+
+  useEffect(() => {
+    if (!isRealAccount || !authUserId) {
+      return;
+    }
+
+    const channel = getSupabaseClient()
+      .channel(`activity-proposals-${authUserId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'activity_proposals' },
+        (payload) => {
+          const proposal = payload.new as ActivityProposal;
+          const match = liveMatches.find((item) => item.id === proposal.match_id);
+          if (!match) {
+            return;
+          }
+
+          if (payload.eventType === 'INSERT' && proposal.proposer_id !== authUserId) {
+            setNotice(`${match.person.name} t’a envoyé une proposition d’activité.`);
+            setTimeout(() => setNotice(''), 5000);
+          } else if (
+            payload.eventType === 'UPDATE' &&
+            proposal.proposer_id === authUserId &&
+            proposal.status !== 'pending'
+          ) {
+            setNotice(
+              proposal.status === 'accepted'
+                ? `${match.person.name} a accepté ta proposition d’activité.`
+                : `${match.person.name} a décliné ta proposition d’activité.`,
+            );
+            setTimeout(() => setNotice(''), 5000);
+          }
+
+          if (activeMatchId === proposal.match_id) {
+            loadActivityProposals(proposal.match_id)
+              .then(setActivityProposals)
+              .catch((error: unknown) => {
+                setNotice(
+                  error instanceof Error
+                    ? `Impossible d’actualiser les propositions : ${error.message}`
+                    : 'Impossible d’actualiser les propositions.',
+                );
+              });
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void getSupabaseClient().removeChannel(channel);
+    };
+  }, [isRealAccount, authUserId, liveMatches, activeMatchId]);
 
   useEffect(() => {
     if (!isRealAccount || !authUserId) {
@@ -952,18 +1046,40 @@ function BolingoApp() {
   };
 
   const openLiveMatch = (matchId: string) => {
+    setSelectedPerson(null);
+    setProfileReturnToMatchId(null);
+    setMatchJourney(null);
     setActiveMatchId(matchId);
     setChatDraft('');
   };
 
   const startLiveMatchFlow = (match: MatchSummary) => {
     setActiveTab('chats');
-    setMeetingSelections([]);
+    openLiveMatch(match.id);
+  };
+
+  const startActivityProposalFlow = (matchId: string) => {
+    const match = liveMatches.find((item) => item.id === matchId);
+    if (!match) {
+      setNotice('Cette conversation n’est plus disponible.');
+      return;
+    }
+
+    const ownProposals = activityProposals.filter(
+      (proposal) => proposal.proposer_id === authUserId,
+    );
+    const pendingProposal = [...ownProposals]
+      .reverse()
+      .find((proposal) => proposal.status === 'pending');
+    setMeetingSelections(
+      isPremium && pendingProposal ? pendingProposal.selections : [],
+    );
     setMatchJourney({
       person: toPerson(match.person),
       stage: 'options',
       matchId: match.id,
     });
+    setActiveMatchId(null);
   };
 
   const updateProfileField = (field: keyof EditableProfile, value: string) => {
@@ -1317,12 +1433,38 @@ function BolingoApp() {
           <ConversationScreen
             match={liveMatches.find((match) => match.id === activeMatchId)}
             messages={chatMessages}
+            proposals={activityProposals}
             currentUserId={authUserId ?? ''}
             draft={chatDraft}
             loading={chatLoading}
+            proposalsLoading={activityProposalsLoading}
+            responseLoading={activityProposalResponseLoading}
+            isPremium={isPremium}
             onDraftChange={setChatDraft}
             onSend={() => void submitChatMessage()}
             onBack={() => setActiveMatchId(null)}
+            onOpenProfile={() => {
+              const match = liveMatches.find((item) => item.id === activeMatchId);
+              if (match) {
+                setProfileReturnToMatchId(activeMatchId);
+                setSelectedPerson(toPerson(match.person));
+                setActiveMatchId(null);
+              }
+            }}
+            onProposeActivity={() => startActivityProposalFlow(activeMatchId)}
+            onRespondToProposal={(proposalId, status) => {
+              setActivityProposalResponseLoading(true);
+              void respondToActivityProposal(proposalId, status)
+                .then(() => loadActivityProposals(activeMatchId).then(setActivityProposals))
+                .catch((error: unknown) => {
+                  setNotice(
+                    error instanceof Error
+                      ? `Impossible d’enregistrer ta réponse : ${error.message}`
+                      : 'Impossible d’enregistrer ta réponse.',
+                  );
+                })
+                .finally(() => setActivityProposalResponseLoading(false));
+            }}
           />
         ) : selectedPerson ? (
           <FullProfileScreen
@@ -1338,7 +1480,15 @@ function BolingoApp() {
                   (selectedPerson.image ? [selectedPerson.image] : [])
             }
             isOwnProfile={selectedPerson.id === 'self'}
-            onBack={() => setSelectedPerson(null)}
+            backLabel={profileReturnToMatchId ? 'Retour à la conversation' : undefined}
+            onBack={() => {
+              const matchId = profileReturnToMatchId;
+              setSelectedPerson(null);
+              setProfileReturnToMatchId(null);
+              if (matchId) {
+                setActiveMatchId(matchId);
+              }
+            }}
             onReport={
               selectedPerson.id === 'self'
                 ? undefined
@@ -1349,22 +1499,31 @@ function BolingoApp() {
                 ? undefined
                 : () => setSafetyFlow({ person: selectedPerson, mode: 'block' })
             }
-            onLike={() => {
-              void sendLike(selectedPerson).then((sent) => {
-                if (sent) {
-                  setSelectedPerson(null);
-                }
-              });
-            }}
+            onLike={profileReturnToMatchId
+              ? undefined
+              : () => {
+                  void sendLike(selectedPerson).then((sent) => {
+                    if (sent) {
+                      setSelectedPerson(null);
+                    }
+                  });
+                }}
           />
         ) : matchJourney ? (
           matchJourney.stage === 'options' ? (
             <MatchOptionsScreen
               person={matchJourney.person}
               isPremium={isPremium}
+              isLive={Boolean(matchJourney.matchId)}
               selections={meetingSelections}
               onSelectionChange={setMeetingSelections}
-              onBack={() => setMatchJourney(null)}
+              onBack={() => {
+                const matchId = matchJourney.matchId;
+                setMatchJourney(null);
+                if (matchId) {
+                  openLiveMatch(matchId);
+                }
+              }}
               onOpenPlus={() =>
                 setMatchJourney({ ...matchJourney, stage: 'plus-options' })
               }
@@ -1374,10 +1533,33 @@ function BolingoApp() {
                 if (matchId) {
                   setActivityProposalLoading(true);
                   void proposeMatchActivities(matchId, selections)
-                    .then(() => {
-                      setMatchJourney(null);
-                      openLiveMatch(matchId);
-                      setNotice('');
+                    .then(async (proposalId) => {
+                      const trackingErrors: string[] = [];
+                      setQueuePosition(null);
+                      try {
+                        setQueuePosition(
+                          await loadActivityProposalQueuePosition(matchId, proposalId),
+                        );
+                      } catch (error) {
+                        trackingErrors.push(
+                          error instanceof Error ? error.message : 'position inconnue',
+                        );
+                      }
+                      try {
+                        setActivityProposals(await loadActivityProposals(matchId));
+                      } catch (error) {
+                        trackingErrors.push(
+                          error instanceof Error
+                            ? error.message
+                            : 'propositions impossibles à actualiser',
+                        );
+                      }
+                      setMatchJourney({ ...matchJourney, stage: 'queue' });
+                      setNotice(
+                        trackingErrors.length > 0
+                          ? `Proposition enregistrée, mais le suivi a échoué : ${trackingErrors.join(' · ')}`
+                          : '',
+                      );
                     })
                     .catch((error: unknown) => {
                       setNotice(
@@ -1400,16 +1582,33 @@ function BolingoApp() {
               selections={meetingSelections}
               queuePosition={queuePosition}
               isPremium={isPremium}
-              onBack={() => setMatchJourney({ ...matchJourney, stage: 'options' })}
+              isLive={Boolean(matchJourney.matchId)}
+              onBack={() => {
+                if (!matchJourney.matchId || isPremium) {
+                  setMatchJourney({ ...matchJourney, stage: 'options' });
+                } else {
+                  const matchId = matchJourney.matchId;
+                  setMatchJourney(null);
+                  openLiveMatch(matchId);
+                }
+              }}
               onOpenPlus={() =>
                 setMatchJourney({ ...matchJourney, stage: 'plus-queue' })
               }
               onBoost={() => {
-                setQueuePosition((current) => Math.max(1, current - 1));
+                setQueuePosition((current) =>
+                  current === null ? null : Math.max(1, current - 1),
+                );
                 setNotice('Ta proposition a remonté d’une place dans cette démo.');
                 setTimeout(() => setNotice(''), 3000);
               }}
-              onClose={() => setMatchJourney(null)}
+              onClose={() => {
+                const matchId = matchJourney.matchId;
+                setMatchJourney(null);
+                if (matchId) {
+                  openLiveMatch(matchId);
+                }
+              }}
             />
           ) : matchJourney.stage === 'plus-options' ||
             matchJourney.stage === 'plus-queue' ? (
@@ -2060,6 +2259,7 @@ function FullProfileScreen({
   person,
   photos,
   isOwnProfile = false,
+  backLabel,
   onBack,
   onLike,
   onReport,
@@ -2068,6 +2268,7 @@ function FullProfileScreen({
   person: Person;
   photos: string[];
   isOwnProfile?: boolean;
+  backLabel?: string;
   onBack: () => void;
   onLike?: () => void;
   onReport?: () => void;
@@ -2084,7 +2285,7 @@ function FullProfileScreen({
     >
       <Pressable accessibilityRole="button" onPress={onBack} style={styles.backButton}>
         <Text style={styles.backButtonText}>
-          {isOwnProfile ? '‹  Retour à mon espace' : '‹  Retour aux profils'}
+          {`‹  ${backLabel ?? (isOwnProfile ? 'Retour à mon espace' : 'Retour aux profils')}`}
         </Text>
       </Pressable>
 
@@ -2098,7 +2299,11 @@ function FullProfileScreen({
           <View style={styles.fullProfilePhotoTop}>
             <View style={styles.verifiedBadge}>
               <Text style={styles.verifiedText}>
-                {isOwnProfile ? 'Mon profil' : 'Profil démo'}
+                {isOwnProfile
+                  ? 'Mon profil'
+                  : person.isDemo === false
+                    ? 'Profil Bolingo'
+                    : 'Profil démo'}
               </Text>
             </View>
           </View>
@@ -2367,6 +2572,7 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 function MatchOptionsScreen({
   person,
   isPremium,
+  isLive = false,
   selections,
   onSelectionChange,
   onBack,
@@ -2376,6 +2582,7 @@ function MatchOptionsScreen({
 }: {
   person: Person;
   isPremium: boolean;
+  isLive?: boolean;
   selections: MeetingSelection[];
   onSelectionChange: (selections: MeetingSelection[]) => void;
   onBack: () => void;
@@ -2383,6 +2590,7 @@ function MatchOptionsScreen({
   onConfirm: (selections: MeetingSelection[]) => void;
   submitting?: boolean;
 }) {
+  const [selectionNotice, setSelectionNotice] = useState('');
   const proposedActivities =
     person.proposedActivities.length > 0 ? person.proposedActivities : activityCatalog;
   const toggleSlot = (slot: MeetingSelection) => {
@@ -2393,6 +2601,11 @@ function MatchOptionsScreen({
         selection.time === slot.time,
     );
     if (isPremium) {
+      if (!alreadySelected && selections.length >= 10) {
+        setSelectionNotice('Tu peux sélectionner jusqu’à 10 créneaux avec Plus.');
+        return;
+      }
+      setSelectionNotice('');
       onSelectionChange(
         alreadySelected
           ? selections.filter(
@@ -2411,14 +2624,16 @@ function MatchOptionsScreen({
   return (
     <ScrollView contentContainerStyle={styles.matchContent} showsVerticalScrollIndicator={false}>
       <Pressable accessibilityRole="button" onPress={onBack} style={styles.backButton}>
-        <Text style={styles.backButtonText}>‹  Retour aux messages</Text>
+        <Text style={styles.backButtonText}>
+          {isLive ? '‹  Retour à la conversation' : '‹  Retour aux messages'}
+        </Text>
       </Pressable>
       <ScreenHeading
-        eyebrow="MATCH DE DÉMONSTRATION"
+        eyebrow={isLive ? 'PROPOSITION POUR TON MATCH' : 'MATCH DE DÉMONSTRATION'}
         title={`Une première sortie avec ${person.name}`}
         subtitle={
           isPremium
-            ? `Choisis plusieurs activités ou créneaux préremplis par ${person.name}.`
+            ? `Choisis jusqu’à 10 activités ou créneaux préremplis par ${person.name}.`
             : `Choisis un créneau proposé par ${person.name}. Avec Plus, tu pourras en sélectionner plusieurs.`
         }
       />
@@ -2462,6 +2677,9 @@ function MatchOptionsScreen({
             : `Choisis un seul créneau. ${person.name} devra ensuite accepter ta proposition.`}
         </Text>
       </View>
+      {selectionNotice ? (
+        <Text style={styles.activityProposalStatus}>{selectionNotice}</Text>
+      ) : null}
       {!isPremium && (
         <Pressable
           accessibilityRole="button"
@@ -2491,12 +2709,12 @@ function MatchOptionsScreen({
             : 'Envoyer ma proposition'}
         </Text>
       </Pressable>
-      {person.isDemo === false && (
+      {isLive && (
         <Text style={styles.demoNote}>
-          Ta conversation s’ouvrira dès que la proposition aura été envoyée.
+          Après l’envoi, tu verras ta position dans la file et {person.name} recevra la proposition dans ses messages.
         </Text>
       )}
-      {person.isDemo !== false && (
+      {!isLive && (
         <Text style={styles.demoNote}>
           Démo uniquement : aucune proposition n’est réellement envoyée.
         </Text>
@@ -2535,6 +2753,7 @@ function MatchQueueScreen({
   selections,
   queuePosition,
   isPremium,
+  isLive = false,
   onBack,
   onOpenPlus,
   onBoost,
@@ -2542,8 +2761,9 @@ function MatchQueueScreen({
 }: {
   person: Person;
   selections: MeetingSelection[];
-  queuePosition: number;
+  queuePosition: number | null;
   isPremium: boolean;
+  isLive?: boolean;
   onBack: () => void;
   onOpenPlus: () => void;
   onBoost: () => void;
@@ -2552,10 +2772,12 @@ function MatchQueueScreen({
   return (
     <ScrollView contentContainerStyle={styles.matchContent} showsVerticalScrollIndicator={false}>
       <Pressable accessibilityRole="button" onPress={onBack} style={styles.backButton}>
-        <Text style={styles.backButtonText}>‹  Modifier ma proposition</Text>
+        <Text style={styles.backButtonText}>
+          {isLive && !isPremium ? '‹  Retour à la conversation' : '‹  Modifier ma proposition'}
+        </Text>
       </Pressable>
       <ScreenHeading
-        eyebrow="FILE D’ATTENTE · DÉMO"
+        eyebrow={isLive ? 'PROPOSITION EN ATTENTE' : 'FILE D’ATTENTE · DÉMO'}
         title={`Ta proposition pour ${person.name}`}
         subtitle={`${selections.length} créneau(x) proposé(s)`}
       />
@@ -2575,45 +2797,61 @@ function MatchQueueScreen({
         <Text style={styles.queueEyebrow}>
           {`POSITION DANS LA FILE DE ${person.name}`}
         </Text>
-        <Text style={styles.queueNumber}>#{queuePosition}</Text>
+        <Text style={styles.queueNumber}>
+          {queuePosition === null ? '—' : `#${queuePosition}`}
+        </Text>
         <Text style={styles.queueStatus}>
-          {queuePosition === 1
-            ? 'Ta proposition est en tête de cette file de démonstration.'
-            : isPremium
-              ? 'Avec Plus, tu peux remonter ta proposition dans la file.'
-              : 'Les membres Plus peuvent remonter leurs propositions dans la file.'}
+          {isLive
+            ? queuePosition === null
+              ? 'La proposition est envoyée, mais sa position ne peut pas être déterminée pour le moment.'
+              : queuePosition === 1
+                ? 'Ta proposition est actuellement en tête des propositions en attente pour ce match.'
+                : `Ta proposition est en ${queuePosition}e position parmi les propositions en attente pour ce match.`
+            : queuePosition === 1
+              ? 'Ta proposition est en tête de cette file de démonstration.'
+              : isPremium
+                ? 'Avec Plus, tu peux remonter ta proposition dans la file.'
+                : 'Les membres Plus peuvent remonter leurs propositions dans la file.'}
         </Text>
       </View>
 
       <View style={styles.matchReciprocityNote}>
         <Text style={styles.matchReciprocityText}>
-          {`${person.name} doit encore accepter une proposition. La priorité ne garantit pas une réponse.`}
+          {isLive
+            ? `${person.name} a été averti(e) et peut accepter ou décliner la proposition depuis cette conversation.`
+            : `${person.name} doit encore accepter une proposition. La priorité ne garantit pas une réponse.`}
         </Text>
       </View>
 
-      {isPremium && queuePosition > 1 ? (
+      {!isLive && isPremium && queuePosition !== null && queuePosition > 1 ? (
         <Pressable accessibilityRole="button" style={styles.primaryButton} onPress={onBoost}>
           <Text style={styles.primaryButtonText}>Remonter d’une place avec Plus</Text>
         </Pressable>
-      ) : isPremium ? (
+      ) : !isLive && isPremium ? (
         <View style={styles.priorityConfirmation}>
           <Text style={styles.priorityConfirmationTitle}>Priorité Plus · simulation</Text>
           <Text style={styles.priorityConfirmationText}>
             Tu es en tête de la file dans cette démonstration.
           </Text>
         </View>
-      ) : (
+      ) : !isLive ? (
         <Pressable accessibilityRole="button" style={styles.primaryButton} onPress={onOpenPlus}>
           <Text style={styles.primaryButtonText}>Découvrir Plus pour remonter dans la file</Text>
         </Pressable>
-      )}
+      ) : null}
 
       <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={onClose}>
-        <Text style={styles.secondaryButtonText}>Retour aux messages</Text>
+        <Text style={styles.secondaryButtonText}>
+          {isLive ? 'Retour à la conversation' : 'Retour aux messages'}
+        </Text>
       </Pressable>
-      <Text style={styles.demoNote}>
-        Position et file d’attente fictives. Aucun abonnement ni paiement n’est activé.
-      </Text>
+      {isLive ? (
+        <Text style={styles.demoNote}>La position est calculée à partir des propositions en attente.</Text>
+      ) : (
+        <Text style={styles.demoNote}>
+          Position et file d’attente fictives. Aucun abonnement ni paiement n’est activé.
+        </Text>
+      )}
     </ScrollView>
   );
 }
@@ -2788,21 +3026,35 @@ function LiveMessagesScreen({
 function ConversationScreen({
   match,
   messages,
+  proposals,
   currentUserId,
   draft,
   loading,
+  proposalsLoading,
+  responseLoading,
+  isPremium,
   onDraftChange,
   onSend,
   onBack,
+  onOpenProfile,
+  onProposeActivity,
+  onRespondToProposal,
 }: {
   match: MatchSummary | undefined;
   messages: ChatMessage[];
+  proposals: ActivityProposal[];
   currentUserId: string;
   draft: string;
   loading: boolean;
+  proposalsLoading: boolean;
+  responseLoading: boolean;
+  isPremium: boolean;
   onDraftChange: (value: string) => void;
   onSend: () => void;
   onBack: () => void;
+  onOpenProfile: () => void;
+  onProposeActivity: () => void;
+  onRespondToProposal: (proposalId: string, status: 'accepted' | 'declined') => void;
 }) {
   if (!match) {
     return (
@@ -2815,20 +3067,57 @@ function ConversationScreen({
     );
   }
 
+  const latestByProposer = new Map<string, ActivityProposal>();
+  for (const proposal of proposals) {
+    latestByProposer.set(proposal.proposer_id, proposal);
+  }
+  const visibleProposals = Array.from(latestByProposer.values());
+  const ownProposal = visibleProposals.find(
+    (proposal) => proposal.proposer_id === currentUserId,
+  );
+  const canPropose = isPremium || !ownProposal;
+
   return (
     <View style={styles.conversationScreen}>
       <View style={styles.conversationHeader}>
         <Pressable accessibilityRole="button" onPress={onBack} style={styles.conversationBack}>
           <Text style={styles.backButtonText}>‹</Text>
         </Pressable>
-        {match.person.photos[0] ? (
-          <Image source={{ uri: match.person.photos[0].uri }} style={styles.conversationAvatar} />
-        ) : (
-          <View style={styles.conversationAvatarFallback}>
-            <Text style={styles.matchAvatarInitial}>{match.person.name.slice(0, 1)}</Text>
-          </View>
-        )}
-        <Text style={styles.conversationName}>{match.person.name}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Voir le profil de ${match.person.name}`}
+          onPress={onOpenProfile}
+          style={styles.conversationPersonButton}
+        >
+          {match.person.photos[0] ? (
+            <Image source={{ uri: match.person.photos[0].uri }} style={styles.conversationAvatar} />
+          ) : (
+            <View style={styles.conversationAvatarFallback}>
+              <Text style={styles.matchAvatarInitial}>{match.person.name.slice(0, 1)}</Text>
+            </View>
+          )}
+          <Text numberOfLines={1} style={styles.conversationName}>{match.person.name}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: proposalsLoading || !canPropose }}
+          disabled={proposalsLoading || !canPropose}
+          onPress={onProposeActivity}
+          style={[
+            styles.conversationProposalButton,
+            (proposalsLoading || !canPropose) && styles.disabledActivityButton,
+          ]}
+        >
+          <Text style={styles.conversationProposalButtonText}>
+            {proposalsLoading
+              ? '…'
+              : !canPropose
+                ? 'Envoyée'
+                : ownProposal?.status === 'pending'
+                  ? 'Modifier'
+                  : '+ Activité'}
+          </Text>
+        </Pressable>
       </View>
       <ScrollView
         style={styles.conversationMessageScroll}
@@ -2841,6 +3130,71 @@ function ConversationScreen({
             C’est un match ! Envoie le premier message.
           </Text>
         )}
+        {proposalsLoading && (
+          <Text style={styles.emptyDescription}>Chargement des propositions d’activité…</Text>
+        )}
+        {!proposalsLoading && visibleProposals.map((proposal) => {
+          const ownProposal = proposal.proposer_id === currentUserId;
+          const statusText = proposal.status === 'accepted'
+            ? ownProposal
+              ? `${match.person.name} a accepté cette proposition.`
+              : 'Tu as accepté cette proposition.'
+            : proposal.status === 'declined'
+              ? ownProposal
+                ? `${match.person.name} a décliné cette proposition.`
+                : 'Tu as décliné cette proposition.'
+              : ownProposal
+                ? 'En attente de sa réponse.'
+                : 'Cette personne attend ta réponse.';
+
+          return (
+            <View key={proposal.id} style={styles.activityProposalCard}>
+              <Text style={styles.activityProposalTitle}>
+                {ownProposal ? 'Ta proposition' : `Proposition de ${match.person.name}`}
+              </Text>
+              {proposal.selections.map((selection) => (
+                <Text
+                  key={`${proposal.id}-${selection.activity}-${selection.day}-${selection.time}`}
+                  style={styles.activityProposalSelection}
+                >
+                  {`${selection.activity} · ${selection.day} à ${selection.time}`}
+                </Text>
+              ))}
+              <Text style={styles.activityProposalStatus}>{statusText}</Text>
+              {proposal.status === 'pending' && !ownProposal && (
+                <View style={styles.activityProposalActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={responseLoading}
+                    onPress={() => onRespondToProposal(proposal.id, 'declined')}
+                    style={[styles.activityProposalResponseButton, styles.activityProposalDecline]}
+                  >
+                    <Text style={styles.activityProposalResponseText}>
+                      {responseLoading ? '…' : 'Décliner'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={responseLoading}
+                    onPress={() => onRespondToProposal(proposal.id, 'accepted')}
+                    style={[styles.activityProposalResponseButton, styles.activityProposalAccept]}
+                  >
+                    <Text style={[styles.activityProposalResponseText, styles.activityProposalAcceptText]}>
+                      {responseLoading ? '…' : 'Accepter'}
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+              {ownProposal && !isPremium && (
+                <Text style={styles.activityProposalStatus}>
+                  {proposal.status === 'pending'
+                    ? 'Avec Plus, tu peux modifier une proposition encore en attente.'
+                    : 'La formule gratuite inclut une seule proposition par match.'}
+                </Text>
+              )}
+            </View>
+          );
+        })}
         {messages.map((message) => {
           const ownMessage = message.sender_id === currentUserId;
           return (
@@ -4920,11 +5274,83 @@ const styles = StyleSheet.create({
     marginLeft: 4,
     backgroundColor: '#FFF0F1',
   },
+  conversationPersonButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    minWidth: 0,
+  },
   conversationName: {
     color: '#30252C',
     fontSize: 15,
     fontWeight: '800',
     marginLeft: 10,
+    flexShrink: 1,
+  },
+  conversationProposalButton: {
+    marginLeft: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 18,
+    backgroundColor: '#FFF0F1',
+  },
+  conversationProposalButtonText: {
+    color: '#A92C47',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  activityProposalCard: {
+    alignSelf: 'flex-start',
+    width: '100%',
+    maxWidth: 380,
+    padding: 14,
+    marginBottom: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#F3E2E4',
+    backgroundColor: '#FFFFFF',
+  },
+  activityProposalTitle: {
+    color: '#30252C',
+    fontSize: 14,
+    fontWeight: '800',
+    marginBottom: 6,
+  },
+  activityProposalSelection: {
+    color: '#51424A',
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  activityProposalStatus: {
+    color: '#765F68',
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 7,
+  },
+  activityProposalActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  activityProposalResponseButton: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  activityProposalAccept: {
+    backgroundColor: '#C33B54',
+  },
+  activityProposalAcceptText: {
+    color: '#FFFFFF',
+  },
+  activityProposalDecline: {
+    backgroundColor: '#F5ECEE',
+  },
+  activityProposalResponseText: {
+    color: '#30252C',
+    fontSize: 12,
+    fontWeight: '800',
   },
   conversationMessages: {
     flexGrow: 1,

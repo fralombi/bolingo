@@ -61,6 +61,22 @@ export type ChatMessage = {
   created_at: string;
 };
 
+export type ActivitySelection = {
+  activity: string;
+  day: string;
+  time: string;
+};
+
+export type ActivityProposal = {
+  id: string;
+  match_id: string;
+  proposer_id: string;
+  selections: ActivitySelection[];
+  status: 'pending' | 'accepted' | 'declined';
+  created_at: string;
+  responded_at: string | null;
+};
+
 type ProfileRow = {
   user_id: string;
   display_name: string;
@@ -367,13 +383,67 @@ export async function saveMyProfile(
 
 export async function proposeMatchActivities(
   matchId: string,
-  selections: { activity: string; day: string; time: string }[],
-): Promise<void> {
-  const { error } = await getSupabaseClient().rpc('propose_match_activities', {
+  selections: ActivitySelection[],
+): Promise<string> {
+  const { data, error } = await getSupabaseClient().rpc('propose_match_activities', {
     target_match_id: matchId,
     selected_activities: selections,
   });
   throwIfError(error);
+  if (typeof data !== 'string') {
+    throw new Error('La proposition a été envoyée sans identifiant de suivi.');
+  }
+  return data;
+}
+
+export async function loadActivityProposals(
+  matchId: string,
+): Promise<ActivityProposal[]> {
+  const { data, error } = await getSupabaseClient()
+    .from('activity_proposals')
+    .select('id,match_id,proposer_id,selections,status,created_at,responded_at')
+    .eq('match_id', matchId)
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true });
+  throwIfError(error);
+  return (data ?? []) as ActivityProposal[];
+}
+
+export async function loadActivityProposalQueuePosition(
+  matchId: string,
+  proposalId: string,
+): Promise<number> {
+  const { data, error } = await getSupabaseClient()
+    .from('activity_proposals')
+    .select('id')
+    .eq('match_id', matchId)
+    .eq('status', 'pending')
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true });
+  throwIfError(error);
+
+  const position = (data ?? []).findIndex((proposal) => proposal.id === proposalId);
+  if (position === -1) {
+    throw new Error('La proposition est introuvable dans la file d’attente.');
+  }
+  return position + 1;
+}
+
+export async function respondToActivityProposal(
+  proposalId: string,
+  status: 'accepted' | 'declined',
+): Promise<void> {
+  const { data, error } = await getSupabaseClient()
+    .from('activity_proposals')
+    .update({ status, responded_at: new Date().toISOString() })
+    .eq('id', proposalId)
+    .eq('status', 'pending')
+    .select('id')
+    .maybeSingle();
+  throwIfError(error);
+  if (!data) {
+    throw new Error('Cette proposition a déjà reçu une réponse.');
+  }
 }
 
 export async function setProfileDiscoverability(
