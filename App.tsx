@@ -1762,7 +1762,7 @@ function BolingoApp() {
           )
         ) : null}
 
-        {!selectedPerson && !infoPage && !matchJourney && activeTab === 'likes' && (
+        {!selectedPerson && !infoPage && !matchJourney && !activeMatchId && activeTab === 'likes' && (
           isRealAccount ? (
             <LikesScreen
               onPremiumPress={openPremium}
@@ -1782,7 +1782,7 @@ function BolingoApp() {
             />
           )
         )}
-        {!selectedPerson && !infoPage && !matchJourney && activeTab === 'chats' && (
+        {!selectedPerson && !infoPage && !matchJourney && !activeMatchId && activeTab === 'chats' && (
           isRealAccount ? (
             <LiveMessagesScreen
               matches={liveMatches}
@@ -1792,7 +1792,7 @@ function BolingoApp() {
             <MessagesScreen onStartMatchFlow={startMatchDemo} />
           )
         )}
-        {!selectedPerson && !infoPage && !matchJourney && activeTab === 'profile' && (
+        {!selectedPerson && !infoPage && !matchJourney && !activeMatchId && activeTab === 'profile' && (
           <ProfileScreen
             onPremiumPress={openPremium}
             onViewProfile={() => setSelectedPerson(personalProfile)}
@@ -1814,7 +1814,7 @@ function BolingoApp() {
             onRemoveActivity={removeMyActivity}
           />
         )}
-        {!selectedPerson && !infoPage && !matchJourney && activeTab === 'plus' && (
+        {!selectedPerson && !infoPage && !matchJourney && !activeMatchId && activeTab === 'plus' && (
           <PlusScreen
             isPremium={isPremium}
             purchaseAvailable={!isRealAccount}
@@ -1842,13 +1842,14 @@ function BolingoApp() {
           </View>
         )}
 
-        {!selectedPerson && !safetyFlow && !infoPage && !matchJourney && !activeMatchId && activeTab !== 'plus' && (
+        {!selectedPerson && !safetyFlow && !infoPage && !matchJourney && activeTab !== 'plus' && (
           <View style={styles.tabBar}>
             {tabItems.map((item) => (
               <Pressable
                 key={item.id}
                 onPress={() => {
                   setNotice('');
+                  setActiveMatchId(null);
                   setActiveTab(item.id);
                 }}
                 accessibilityRole="button"
