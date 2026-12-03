@@ -1,0 +1,562 @@
+import type { ImagePickerAsset } from 'expo-image-picker';
+import { Platform } from 'react-native';
+import { getSupabaseClient } from './client';
+
+export type ActivityOption = {
+  activity: string;
+  days: string[];
+  times: string[];
+};
+
+export type EditableProfile = {
+  name: string;
+  age: string;
+  city: string;
+  bio: string;
+  interests: string;
+  occupation: string;
+  education: string;
+  height: string;
+  languages: string;
+  lookingFor: string;
+  lifestyle: string;
+};
+
+export type ProfilePhoto = {
+  id: string;
+  path: string;
+  uri: string;
+};
+
+export type SocialProfile = {
+  id: string;
+  name: string;
+  age?: number;
+  city: string;
+  bio: string;
+  interests: string[];
+  occupation: string;
+  education: string;
+  height: string;
+  languages: string[];
+  lookingFor: string;
+  lifestyle: string[];
+  proposedActivities: ActivityOption[];
+  photos: ProfilePhoto[];
+};
+
+export type MatchSummary = {
+  id: string;
+  person: SocialProfile;
+  matchedAt: string;
+};
+
+export type ChatMessage = {
+  id: string;
+  match_id: string;
+  sender_id: string;
+  body: string;
+  created_at: string;
+};
+
+type ProfileRow = {
+  user_id: string;
+  display_name: string;
+  age: number | null;
+  city: string;
+  bio: string;
+  occupation: string;
+  education: string;
+  height: string;
+  languages: string[];
+  interests: string[];
+  lifestyle: string[];
+  looking_for: string;
+  proposed_activities: ActivityOption[];
+  is_discoverable: boolean;
+  likes_used: number;
+  last_like_at: string | null;
+};
+
+type PhotoRow = {
+  id: string;
+  user_id: string;
+  storage_path: string;
+  position: number;
+};
+
+function throwIfError(error: { message: string } | null): void {
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+function mapProfile(row: ProfileRow, photos: ProfilePhoto[] = []): SocialProfile {
+  return {
+    id: row.user_id,
+    name: row.display_name,
+    age: row.age ?? undefined,
+    city: row.city,
+    bio: row.bio,
+    interests: row.interests,
+    occupation: row.occupation,
+    education: row.education,
+    height: row.height,
+    languages: row.languages,
+    lookingFor: row.looking_for,
+    lifestyle: row.lifestyle,
+    proposedActivities: row.proposed_activities,
+    photos,
+  };
+}
+
+async function signPhotoRows(rows: PhotoRow[]): Promise<ProfilePhoto[]> {
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const paths = rows.map((row) => row.storage_path);
+  const { data, error } = await getSupabaseClient()
+    .storage.from('profile-photos')
+    .createSignedUrls(paths, 3600);
+  throwIfError(error);
+
+  return rows.map((row, index) => {
+    const signedUrl = data?.[index]?.signedUrl;
+    if (!signedUrl) {
+      throw new Error(`Impossible de charger la photo ${row.id}.`);
+    }
+    return { id: row.id, path: row.storage_path, uri: signedUrl };
+  });
+}
+
+async function loadPhotos(userIds: string[]): Promise<Map<string, ProfilePhoto[]>> {
+  const result = new Map<string, ProfilePhoto[]>();
+  if (userIds.length === 0) {
+    return result;
+  }
+
+  const { data, error } = await getSupabaseClient()
+    .from('profile_photos')
+    .select('id,user_id,storage_path,position')
+    .in('user_id', userIds)
+    .order('position', { ascending: true });
+  throwIfError(error);
+
+  const rows = (data ?? []) as PhotoRow[];
+  const photos = await signPhotoRows(rows);
+  rows.forEach((row, index) => {
+    const existing = result.get(row.user_id) ?? [];
+    existing.push(photos[index]);
+    result.set(row.user_id, existing);
+  });
+  return result;
+}
+
+export async function loadMyProfile(userId: string): Promise<{
+  details: EditableProfile;
+  activities: ActivityOption[];
+  photos: ProfilePhoto[];
+  isDiscoverable: boolean;
+  likesUsed: number;
+  lastLikeAt: string | null;
+  isPremium: boolean;
+}> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('profiles')
+    .select(
+      'user_id,display_name,age,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+    )
+    .eq('user_id', userId)
+    .single();
+  throwIfError(error);
+
+  const profile = data as ProfileRow;
+  const photoMap = await loadPhotos([userId]);
+  const { data: subscription, error: subscriptionError } = await supabase
+    .from('subscriptions')
+    .select('provider,status,current_period_end')
+    .eq('user_id', userId)
+    .maybeSingle();
+  throwIfError(subscriptionError);
+
+  const currentPeriodEnd = subscription?.current_period_end
+    ? new Date(subscription.current_period_end).getTime()
+    : null;
+  const isPremium =
+    (subscription?.status === 'active' &&
+      (currentPeriodEnd === null || currentPeriodEnd > Date.now())) ||
+    (subscription?.status === 'cancelled' &&
+      currentPeriodEnd !== null &&
+      currentPeriodEnd > Date.now());
+  const isPlatformEntitled =
+    subscription?.provider !== 'paypal' || Platform.OS === 'web';
+
+  return {
+    details: {
+      name: profile.display_name,
+      age: profile.age === null ? '' : String(profile.age),
+      city: profile.city,
+      bio: profile.bio,
+      interests: profile.interests.join(', '),
+      occupation: profile.occupation,
+      education: profile.education,
+      height: profile.height,
+      languages: profile.languages.join(', '),
+      lookingFor: profile.looking_for,
+      lifestyle: profile.lifestyle.join(', '),
+    },
+    activities: profile.proposed_activities ?? [],
+    photos: photoMap.get(userId) ?? [],
+    isDiscoverable: profile.is_discoverable,
+    likesUsed: profile.likes_used,
+    lastLikeAt: profile.last_like_at,
+    isPremium: isPremium && isPlatformEntitled,
+  };
+}
+
+export async function saveMyProfile(
+  userId: string,
+  details: EditableProfile,
+  activities: ActivityOption[],
+): Promise<void> {
+  const ageValue = Number(details.age);
+  const age = Number.isInteger(ageValue) && ageValue >= 18 && ageValue <= 120
+    ? ageValue
+    : null;
+  const { data, error } = await getSupabaseClient()
+    .from('profiles')
+    .update({
+      display_name: details.name.trim(),
+      age,
+      city: details.city.trim(),
+      bio: details.bio.trim(),
+      occupation: details.occupation.trim(),
+      education: details.education.trim(),
+      height: details.height.trim(),
+      languages: details.languages.split(',').map((item) => item.trim()).filter(Boolean),
+      interests: details.interests.split(',').map((item) => item.trim()).filter(Boolean),
+      lifestyle: details.lifestyle.split(',').map((item) => item.trim()).filter(Boolean),
+      looking_for: details.lookingFor.trim(),
+      proposed_activities: activities,
+    })
+    .eq('user_id', userId)
+    .select('user_id')
+    .maybeSingle();
+  throwIfError(error);
+  if (!data) {
+    throw new Error('Profil introuvable. Déconnecte-toi puis reconnecte-toi.');
+  }
+}
+
+export async function setProfileDiscoverability(
+  userId: string,
+  isDiscoverable: boolean,
+): Promise<void> {
+  const { data, error } = await getSupabaseClient()
+    .from('profiles')
+    .update({ is_discoverable: isDiscoverable })
+    .eq('user_id', userId)
+    .select('user_id')
+    .maybeSingle();
+  throwIfError(error);
+  if (!data) {
+    throw new Error('Profil introuvable. Déconnecte-toi puis reconnecte-toi.');
+  }
+}
+
+export async function loadDiscoverableProfiles(
+  currentUserId: string,
+): Promise<SocialProfile[]> {
+  const { data, error } = await getSupabaseClient()
+    .from('profiles')
+    .select(
+      'user_id,display_name,age,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+    )
+    .eq('is_discoverable', true)
+    .neq('user_id', currentUserId)
+    .order('created_at', { ascending: false });
+  throwIfError(error);
+
+  const rows = (data ?? []) as ProfileRow[];
+  const photoMap = await loadPhotos(rows.map((row) => row.user_id));
+  return rows.map((row) => mapProfile(row, photoMap.get(row.user_id)));
+}
+
+export async function uploadProfilePhotos(
+  userId: string,
+  assets: ImagePickerAsset[],
+  existingPhotos: ProfilePhoto[],
+): Promise<ProfilePhoto[]> {
+  if (existingPhotos.length + assets.length > 6) {
+    throw new Error('Tu peux ajouter jusqu’à 6 photos.');
+  }
+
+  const supabase = getSupabaseClient();
+  const uploadedPaths: string[] = [];
+  const uploads = assets.map((asset, index) => {
+    const contentType = asset.mimeType ?? 'image/jpeg';
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
+      throw new Error('Choisis une image JPEG, PNG ou WebP.');
+    }
+    const extension = contentType === 'image/png'
+      ? 'png'
+      : contentType === 'image/webp'
+        ? 'webp'
+        : 'jpg';
+    const path = `${userId}/${Date.now().toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2)}.${extension}`;
+    return {
+      asset,
+      contentType,
+      path,
+      row: {
+        user_id: userId,
+        storage_path: path,
+        position: existingPhotos.length + index,
+      },
+    };
+  });
+  let insertedPaths: string[] = [];
+
+  try {
+    const { data: photoRows, error: insertError } = await supabase
+      .from('profile_photos')
+      .insert(uploads.map((upload) => upload.row))
+      .select('id,user_id,storage_path,position');
+    throwIfError(insertError);
+    const inserted = (photoRows ?? []) as PhotoRow[];
+    insertedPaths = inserted.map((row) => row.storage_path);
+
+    for (const upload of uploads) {
+      const response = await fetch(upload.asset.uri);
+      if (!response.ok) {
+        throw new Error('Impossible de lire une photo sélectionnée.');
+      }
+      const body = await response.arrayBuffer();
+      const { error } = await supabase.storage
+        .from('profile-photos')
+        .upload(upload.path, body, {
+          contentType: upload.contentType,
+          upsert: false,
+        });
+      throwIfError(error);
+      uploadedPaths.push(upload.path);
+    }
+
+    return [...existingPhotos, ...(await signPhotoRows(inserted))];
+  } catch (error) {
+    if (uploadedPaths.length > 0) {
+      const { error: cleanupError } = await supabase.storage
+        .from('profile-photos')
+        .remove(uploadedPaths);
+      if (cleanupError) {
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)} Photos temporaires non supprimées : ${cleanupError.message}`,
+        );
+      }
+    }
+    if (insertedPaths.length > 0) {
+      const { error: cleanupError } = await supabase
+        .from('profile_photos')
+        .delete()
+        .eq('user_id', userId)
+        .in('storage_path', insertedPaths);
+      if (cleanupError) {
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)} Entrées photo temporaires non supprimées : ${cleanupError.message}`,
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+export async function deleteProfilePhoto(photo: ProfilePhoto): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error: storageError } = await supabase.storage
+    .from('profile-photos')
+    .remove([photo.path]);
+  throwIfError(storageError);
+
+  const { error } = await supabase
+    .from('profile_photos')
+    .delete()
+    .eq('id', photo.id);
+  throwIfError(error);
+}
+
+export async function reorderProfilePhotos(photos: ProfilePhoto[]): Promise<void> {
+  if (photos.some((photo) => !photo.id)) {
+    throw new Error('Les photos doivent être enregistrées avant de les réorganiser.');
+  }
+  const { error } = await getSupabaseClient().rpc('reorder_profile_photos', {
+    photo_ids: photos.map((photo) => photo.id),
+  });
+  throwIfError(error);
+}
+
+export async function sendLike(
+  targetUserId: string,
+  kind: 'like' | 'super_like',
+): Promise<{ matchId: string | null; likesUsed: number; likesLimit: number }> {
+  const { data, error } = await getSupabaseClient().rpc('send_like', {
+    target_user: targetUserId,
+    like_type: kind,
+  });
+  throwIfError(error);
+  const result = Array.isArray(data) ? data[0] : data;
+  if (!result) {
+    throw new Error('Le serveur n’a pas confirmé le like.');
+  }
+  return {
+    matchId: result.new_match_id,
+    likesUsed: result.used_likes,
+    likesLimit: result.limit_likes,
+  };
+}
+
+export async function loadLikedProfileIds(userId: string): Promise<{
+  outgoingIds: string[];
+  incomingCount: number;
+  incomingProfiles: SocialProfile[];
+}> {
+  const supabase = getSupabaseClient();
+  const { data: outgoing, error: outgoingError } = await supabase
+    .from('likes')
+    .select('sender_id,recipient_id')
+    .eq('sender_id', userId);
+  throwIfError(outgoingError);
+
+  const outgoingIds = (outgoing ?? []).map((like) => like.recipient_id);
+  const { data: count, error: countError } = await supabase.rpc(
+    'get_incoming_like_count',
+  );
+  throwIfError(countError);
+
+  const { data: subscription, error: subscriptionError } = await supabase
+    .from('subscriptions')
+    .select('provider,status,current_period_end')
+    .eq('user_id', userId)
+    .maybeSingle();
+  throwIfError(subscriptionError);
+  const periodEnd = subscription?.current_period_end
+    ? new Date(subscription.current_period_end).getTime()
+    : null;
+  const canViewLikers =
+    ((subscription?.status === 'active' &&
+      (periodEnd === null || periodEnd > Date.now())) ||
+      (subscription?.status === 'cancelled' &&
+        periodEnd !== null &&
+        periodEnd > Date.now())) &&
+    (subscription?.provider !== 'paypal' || Platform.OS === 'web');
+  if (!canViewLikers || count === 0) {
+    return {
+      outgoingIds,
+      incomingCount: Number(count ?? 0),
+      incomingProfiles: [],
+    };
+  }
+
+  const { data: incoming, error: incomingError } = await supabase
+    .from('likes')
+    .select('sender_id')
+    .eq('recipient_id', userId);
+  throwIfError(incomingError);
+  const { data: matches, error: matchesError } = await supabase
+    .from('matches')
+    .select('user_low_id,user_high_id')
+    .or(`user_low_id.eq.${userId},user_high_id.eq.${userId}`);
+  throwIfError(matchesError);
+  const matchedIds = new Set(
+    (matches ?? []).map((match) =>
+      match.user_low_id === userId ? match.user_high_id : match.user_low_id,
+    ),
+  );
+  const incomingIds = (incoming ?? [])
+    .map((like) => like.sender_id)
+    .filter((senderId) => !matchedIds.has(senderId));
+  if (incomingIds.length === 0) {
+    return { outgoingIds, incomingCount: Number(count ?? 0), incomingProfiles: [] };
+  }
+
+  const { data: profiles, error: profileError } = await supabase
+    .from('profiles')
+    .select(
+      'user_id,display_name,age,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+    )
+    .in('user_id', incomingIds);
+  throwIfError(profileError);
+
+  const profileRows = (profiles ?? []) as ProfileRow[];
+  const photoMap = await loadPhotos(incomingIds);
+  return {
+    outgoingIds,
+    incomingCount: Number(count ?? incomingIds.length),
+    incomingProfiles: profileRows.map((row) =>
+      mapProfile(row, photoMap.get(row.user_id)),
+    ),
+  };
+}
+
+export async function loadMatches(userId: string): Promise<MatchSummary[]> {
+  const { data, error } = await getSupabaseClient()
+    .from('matches')
+    .select('id,user_low_id,user_high_id,matched_at')
+    .or(`user_low_id.eq.${userId},user_high_id.eq.${userId}`)
+    .order('matched_at', { ascending: false });
+  throwIfError(error);
+
+  const rows = data ?? [];
+  if (rows.length === 0) {
+    return [];
+  }
+  const otherIds = rows.map((row) =>
+    row.user_low_id === userId ? row.user_high_id : row.user_low_id,
+  );
+  const { data: profiles, error: profileError } = await getSupabaseClient()
+    .from('profiles')
+    .select(
+      'user_id,display_name,age,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+    )
+    .in('user_id', otherIds);
+  throwIfError(profileError);
+
+  const profileRows = (profiles ?? []) as ProfileRow[];
+  const photoMap = await loadPhotos(otherIds);
+  const profileMap = new Map(
+    profileRows.map((row) => [row.user_id, mapProfile(row, photoMap.get(row.user_id))]),
+  );
+
+  return rows.flatMap((row) => {
+    const otherId = row.user_low_id === userId ? row.user_high_id : row.user_low_id;
+    const person = profileMap.get(otherId);
+    return person ? [{ id: row.id, person, matchedAt: row.matched_at }] : [];
+  });
+}
+
+export async function loadMessages(matchId: string): Promise<ChatMessage[]> {
+  const { data, error } = await getSupabaseClient()
+    .from('messages')
+    .select('id,match_id,sender_id,body,created_at')
+    .eq('match_id', matchId)
+    .order('created_at', { ascending: true });
+  throwIfError(error);
+  return (data ?? []) as ChatMessage[];
+}
+
+export async function sendMessage(
+  matchId: string,
+  senderId: string,
+  body: string,
+): Promise<ChatMessage> {
+  const { data, error } = await getSupabaseClient()
+    .from('messages')
+    .insert({ match_id: matchId, sender_id: senderId, body: body.trim() })
+    .select('id,match_id,sender_id,body,created_at')
+    .single();
+  throwIfError(error);
+  return data as ChatMessage;
+}
