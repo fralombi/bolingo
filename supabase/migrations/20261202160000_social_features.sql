@@ -1,5 +1,4 @@
 begin;
-
 alter table public.profiles
   add column proposed_activities jsonb not null default '[]'::jsonb
     check (
