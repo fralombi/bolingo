@@ -10,6 +10,7 @@ export type ActivityOption = {
 
 export type EditableProfile = {
   name: string;
+  birthDate: string;
   age: string;
   city: string;
   bio: string;
@@ -78,6 +79,10 @@ type ProfileRow = {
   last_like_at: string | null;
 };
 
+type PrivateProfileRow = {
+  birth_date: string | null;
+};
+
 type PhotoRow = {
   id: string;
   user_id: string;
@@ -89,6 +94,50 @@ function throwIfError(error: { message: string } | null): void {
   if (error) {
     throw new Error(error.message);
   }
+}
+
+export function getAgeFromBirthDate(value: string): number | undefined {
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value.trim());
+  if (!match) {
+    return undefined;
+  }
+
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  const birthDate = new Date(year, month - 1, day);
+  if (
+    birthDate.getFullYear() !== year ||
+    birthDate.getMonth() !== month - 1 ||
+    birthDate.getDate() !== day
+  ) {
+    return undefined;
+  }
+
+  const today = new Date();
+  if (birthDate > today) {
+    return undefined;
+  }
+  return (
+    today.getFullYear() -
+    year -
+    (today.getMonth() < month - 1 ||
+    (today.getMonth() === month - 1 && today.getDate() < day)
+      ? 1
+      : 0)
+  );
+}
+
+function toDatabaseBirthDate(value: string): string | null {
+  if (getAgeFromBirthDate(value) === undefined) {
+    return null;
+  }
+  const [day, month, year] = value.split('/');
+  return `${year}-${month}-${day}`;
+}
+
+function fromDatabaseBirthDate(value: string | null | undefined): string {
+  return value ? value.split('-').reverse().join('/') : '';
 }
 
 function mapProfile(row: ProfileRow, photos: ProfilePhoto[] = []): SocialProfile {
@@ -173,6 +222,15 @@ export async function loadMyProfile(userId: string): Promise<{
   throwIfError(error);
 
   const profile = data as ProfileRow;
+  const { data: privateData, error: privateError } = await supabase
+    .from('profile_private')
+    .select('birth_date')
+    .eq('user_id', userId)
+    .maybeSingle();
+  throwIfError(privateError);
+  const birthDate = fromDatabaseBirthDate(
+    (privateData as PrivateProfileRow | null)?.birth_date,
+  );
   const photoMap = await loadPhotos([userId]);
   const { data: subscription, error: subscriptionError } = await supabase
     .from('subscriptions')
@@ -196,7 +254,8 @@ export async function loadMyProfile(userId: string): Promise<{
   return {
     details: {
       name: profile.display_name,
-      age: profile.age === null ? '' : String(profile.age),
+      birthDate,
+      age: getAgeFromBirthDate(birthDate)?.toString() ?? '',
       city: profile.city,
       bio: profile.bio,
       interests: profile.interests.join(', '),
@@ -221,9 +280,9 @@ export async function saveMyProfile(
   details: EditableProfile,
   activities: ActivityOption[],
 ): Promise<void> {
-  const ageValue = Number(details.age);
-  const age = Number.isInteger(ageValue) && ageValue >= 18 && ageValue <= 120
-    ? ageValue
+  const computedAge = getAgeFromBirthDate(details.birthDate);
+  const age = computedAge !== undefined && computedAge >= 18 && computedAge <= 120
+    ? computedAge
     : null;
   const { data, error } = await getSupabaseClient()
     .from('profiles')
@@ -248,6 +307,30 @@ export async function saveMyProfile(
   if (!data) {
     throw new Error('Profil introuvable. Déconnecte-toi puis reconnecte-toi.');
   }
+
+  const { data: privateData, error: privateError } = await getSupabaseClient()
+    .from('profile_private')
+    .upsert(
+      { user_id: userId, birth_date: toDatabaseBirthDate(details.birthDate) },
+      { onConflict: 'user_id' },
+    )
+    .select('user_id')
+    .maybeSingle();
+  throwIfError(privateError);
+  if (!privateData) {
+    throw new Error('Impossible d’enregistrer la date de naissance.');
+  }
+}
+
+export async function proposeMatchActivities(
+  matchId: string,
+  selections: { activity: string; day: string; time: string }[],
+): Promise<void> {
+  const { error } = await getSupabaseClient().rpc('propose_match_activities', {
+    target_match_id: matchId,
+    selected_activities: selections,
+  });
+  throwIfError(error);
 }
 
 export async function setProfileDiscoverability(

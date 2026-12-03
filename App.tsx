@@ -30,6 +30,8 @@ import {
   loadMatches,
   loadMessages,
   loadMyProfile,
+  getAgeFromBirthDate,
+  proposeMatchActivities,
   reorderProfilePhotos,
   saveMyProfile,
   sendLike as submitLike,
@@ -179,6 +181,84 @@ const activityCatalog: ActivityOption[] = [
   { activity: 'Dîner convivial', days: ['Vendredi', 'Samedi'], times: ['19:00', '20:00'] },
 ];
 
+const profileChoices = {
+  cities: [
+    'Agadir',
+    'Beni Mellal',
+    'Casablanca',
+    'Dakhla',
+    'El Jadida',
+    'Essaouira',
+    'Fès',
+    'Kenitra',
+    'Laâyoune',
+    'Lille',
+    'Lyon',
+    'Marrakech',
+    'Marseille',
+    'Meknès',
+    'Mohammedia',
+    'Nador',
+    'Nantes',
+    'Nice',
+    'Oujda',
+    'Paris',
+    'Rabat',
+    'Safi',
+    'Salé',
+    'Tanger',
+    'Tétouan',
+    'Toulouse',
+    'Bruxelles',
+  ],
+  education: [
+    'Lycée',
+    'Baccalauréat',
+    'Bac +2',
+    'Licence',
+    'Master',
+    'Doctorat',
+    'Formation professionnelle',
+  ],
+  heights: Array.from({ length: 14 }, (_, index) =>
+    `${((140 + index * 5) / 100).toFixed(2).replace('.', ',')} m`,
+  ),
+  interests: [
+    'Voyages',
+    'Cuisine',
+    'Musique',
+    'Sport',
+    'Lecture',
+    'Cinéma',
+    'Danse',
+    'Nature',
+    'Photographie',
+    'Art',
+    'Mode',
+    'Jeux',
+  ],
+  languages: ['Français', 'Arabe', 'Darija', 'Anglais', 'Espagnol', 'Lingala'],
+  lookingFor: [
+    'Une relation sérieuse',
+    'Une belle complicité',
+    'Faire connaissance',
+    'Une rencontre sans pression',
+    'Je ne sais pas',
+    'Rien de sérieux',
+  ],
+  lifestyle: [
+    'Ne fume pas',
+    'Fume occasionnellement',
+    'Ne bois pas',
+    'Bois occasionnellement',
+    'Aime faire la fête',
+    'Aime le sport',
+    'Aime voyager',
+    'Aime cuisiner',
+    'Aime sortir',
+  ],
+};
+
 const myProfile: Person = {
   id: 'self',
   name: 'Ton prénom',
@@ -201,6 +281,7 @@ const myProfile: Person = {
 
 const emptyEditableProfile: EditableProfile = {
   name: '',
+  birthDate: '',
   age: '',
   city: '',
   bio: '',
@@ -220,6 +301,65 @@ const parseProfileList = (value: string, fallback: string[]) => {
     .filter(Boolean);
   return items.length > 0 ? items : fallback;
 };
+
+const normalizeCityName = (value: string) =>
+  value
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('fr')
+    .replace(/[^a-z0-9]/g, '');
+
+function getCityEditDistance(first: string, second: string): number {
+  const previousRow = Array.from({ length: second.length + 1 }, (_, index) => index);
+  for (let firstIndex = 0; firstIndex < first.length; firstIndex += 1) {
+    const currentRow = [firstIndex + 1];
+    for (let secondIndex = 0; secondIndex < second.length; secondIndex += 1) {
+      currentRow.push(
+        Math.min(
+          currentRow[secondIndex] + 1,
+          previousRow[secondIndex + 1] + 1,
+          previousRow[secondIndex] +
+            (first[firstIndex] === second[secondIndex] ? 0 : 1),
+        ),
+      );
+    }
+    previousRow.splice(0, previousRow.length, ...currentRow);
+  }
+  return previousRow[second.length];
+}
+
+function getCityCorrection(value: string): string | undefined {
+  const normalizedValue = normalizeCityName(value);
+  if (!normalizedValue) {
+    return undefined;
+  }
+
+  const exactMatch = profileChoices.cities.find(
+    (city) => normalizeCityName(city) === normalizedValue,
+  );
+  if (exactMatch) {
+    return exactMatch;
+  }
+  if (normalizedValue.length < 4) {
+    return undefined;
+  }
+
+  const nearest = profileChoices.cities
+    .map((city) => ({
+      city,
+      distance: getCityEditDistance(normalizedValue, normalizeCityName(city)),
+    }))
+    .filter((candidate) => candidate.distance <= 2)
+    .sort((first, second) => first.distance - second.distance);
+  if (
+    nearest.length === 0 ||
+    (nearest.length > 1 && nearest[0].distance === nearest[1].distance)
+  ) {
+    return undefined;
+  }
+  return nearest[0].city;
+}
 
 function toPerson(profile: SocialProfile): Person {
   const images = profile.photos.map((photo) => photo.uri);
@@ -276,8 +416,10 @@ function BolingoApp() {
   const [matchJourney, setMatchJourney] = useState<{
     person: Person;
     stage: MatchStage;
+    matchId?: string;
   } | null>(null);
   const [meetingSelections, setMeetingSelections] = useState<MeetingSelection[]>([]);
+  const [activityProposalLoading, setActivityProposalLoading] = useState(false);
   const [queuePosition, setQueuePosition] = useState(3);
   const [isPremium, setIsPremium] = useState(false);
   const [profilePhotoItems, setProfilePhotoItems] = useState<ProfilePhoto[]>([]);
@@ -573,12 +715,8 @@ function BolingoApp() {
       (profile) =>
         profile.id === currentProfileId && !blockedProfileIds.includes(profile.id),
     ) ?? null;
-  const enteredAge = Number(profileDetails.age);
-  const validAge =
-    profileDetails.age.trim().length > 0 &&
-    Number.isInteger(enteredAge) &&
-    enteredAge >= 18 &&
-    enteredAge <= 120;
+  const enteredAge = getAgeFromBirthDate(profileDetails.birthDate);
+  const validAge = enteredAge !== undefined && enteredAge >= 18 && enteredAge <= 120;
   const personalProfile: Person = {
     ...myProfile,
     isDemo: !isRealAccount,
@@ -815,6 +953,28 @@ function BolingoApp() {
     setChatDraft('');
   };
 
+  const startLiveMatchFlow = (match: MatchSummary) => {
+    setActiveTab('chats');
+    setMeetingSelections([]);
+    setMatchJourney({
+      person: toPerson(match.person),
+      stage: 'options',
+      matchId: match.id,
+    });
+  };
+
+  const updateProfileField = (field: keyof EditableProfile, value: string) => {
+    setProfileDetails((current) =>
+      field === 'birthDate'
+        ? {
+            ...current,
+            birthDate: value,
+            age: getAgeFromBirthDate(value)?.toString() ?? '',
+          }
+        : { ...current, [field]: value },
+    );
+  };
+
   const submitChatMessage = async () => {
     const body = chatDraft.trim();
     if (!body || !activeMatchId || !authUserId) {
@@ -1022,11 +1182,13 @@ function BolingoApp() {
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
       <View style={styles.app}>
-        <Header
-          onPremiumPress={openPremium}
-          showPremium={!selectedPerson && !safetyFlow && !infoPage && !matchJourney}
-          isPremium={isPremium}
-        />
+        {!activeMatchId && (
+          <Header
+            onPremiumPress={openPremium}
+            showPremium={!selectedPerson && !safetyFlow && !infoPage && !matchJourney}
+            isPremium={isPremium}
+          />
+        )}
 
         {infoPage ? (
           <InformationScreen
@@ -1177,9 +1339,29 @@ function BolingoApp() {
               }
               onConfirm={(selections) => {
                 setMeetingSelections(selections);
+                const matchId = matchJourney.matchId;
+                if (matchId) {
+                  setActivityProposalLoading(true);
+                  void proposeMatchActivities(matchId, selections)
+                    .then(() => {
+                      setMatchJourney(null);
+                      openLiveMatch(matchId);
+                      setNotice('');
+                    })
+                    .catch((error: unknown) => {
+                      setNotice(
+                        error instanceof Error
+                          ? `Impossible d’envoyer la proposition : ${error.message}`
+                          : 'Impossible d’envoyer la proposition.',
+                      );
+                    })
+                    .finally(() => setActivityProposalLoading(false));
+                  return;
+                }
                 setQueuePosition(3);
                 setMatchJourney({ ...matchJourney, stage: 'queue' });
               }}
+              submitting={activityProposalLoading}
             />
           ) : matchJourney.stage === 'queue' && meetingSelections.length > 0 ? (
             <MatchQueueScreen
@@ -1374,7 +1556,7 @@ function BolingoApp() {
           isRealAccount ? (
             <LiveMessagesScreen
               matches={liveMatches}
-              onOpenMatch={openLiveMatch}
+              onOpenMatch={startLiveMatchFlow}
             />
           ) : (
             <MessagesScreen onStartMatchFlow={startMatchDemo} />
@@ -1386,9 +1568,7 @@ function BolingoApp() {
             onViewProfile={() => setSelectedPerson(personalProfile)}
             profileDetails={profileDetails}
             profileCompletion={profileCompletion}
-            onProfileFieldChange={(field, value) =>
-              setProfileDetails((current) => ({ ...current, [field]: value }))
-            }
+            onProfileFieldChange={updateProfileField}
             photos={profilePhotos}
             isRealAccount={isRealAccount}
             language={language}
@@ -1432,7 +1612,7 @@ function BolingoApp() {
           </View>
         )}
 
-        {!selectedPerson && !safetyFlow && !infoPage && !matchJourney && activeTab !== 'plus' && (
+        {!selectedPerson && !safetyFlow && !infoPage && !matchJourney && !activeMatchId && activeTab !== 'plus' && (
           <View style={styles.tabBar}>
             {tabItems.map((item) => (
               <Pressable
@@ -2161,6 +2341,7 @@ function MatchOptionsScreen({
   onBack,
   onOpenPlus,
   onConfirm,
+  submitting = false,
 }: {
   person: Person;
   isPremium: boolean;
@@ -2169,7 +2350,10 @@ function MatchOptionsScreen({
   onBack: () => void;
   onOpenPlus: () => void;
   onConfirm: (selections: MeetingSelection[]) => void;
+  submitting?: boolean;
 }) {
+  const proposedActivities =
+    person.proposedActivities.length > 0 ? person.proposedActivities : activityCatalog;
   const toggleSlot = (slot: MeetingSelection) => {
     const alreadySelected = selections.some(
       (selection) =>
@@ -2212,7 +2396,7 @@ function MatchOptionsScreen({
         {`ACTIVITÉS ET CRÉNEAUX PROPOSÉS PAR ${person.name}`}
       </Text>
       <View style={styles.matchActivityList}>
-        {person.proposedActivities.map((option) => (
+        {proposedActivities.map((option) => (
           <View key={option.activity} style={styles.matchActivityCard}>
             <Text style={styles.matchActivityName}>{option.activity}</Text>
             <View style={styles.matchSlotList}>
@@ -2260,21 +2444,32 @@ function MatchOptionsScreen({
       )}
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ disabled: selections.length === 0 }}
-        disabled={selections.length === 0}
+        accessibilityState={{ disabled: selections.length === 0 || submitting }}
+        disabled={selections.length === 0 || submitting}
         style={[
           styles.primaryButton,
-          selections.length === 0 && styles.disabledButton,
+          (selections.length === 0 || submitting) && styles.disabledButton,
         ]}
         onPress={() => onConfirm(selections)}
       >
         <Text style={styles.primaryButtonText}>
-          {isPremium
+          {submitting
+            ? 'Envoi en cours…'
+            : isPremium
             ? `Envoyer ${selections.length} proposition(s)`
             : 'Envoyer ma proposition'}
         </Text>
       </Pressable>
-      <Text style={styles.demoNote}>Démo uniquement : aucune proposition n’est réellement envoyée.</Text>
+      {person.isDemo === false && (
+        <Text style={styles.demoNote}>
+          Ta conversation s’ouvrira dès que la proposition aura été envoyée.
+        </Text>
+      )}
+      {person.isDemo !== false && (
+        <Text style={styles.demoNote}>
+          Démo uniquement : aucune proposition n’est réellement envoyée.
+        </Text>
+      )}
     </ScrollView>
   );
 }
@@ -2509,7 +2704,7 @@ function LiveMessagesScreen({
   onOpenMatch,
 }: {
   matches: MatchSummary[];
-  onOpenMatch: (matchId: string) => void;
+  onOpenMatch: (match: MatchSummary) => void;
 }) {
   return (
     <ScrollView contentContainerStyle={styles.secondaryContent}>
@@ -2525,7 +2720,7 @@ function LiveMessagesScreen({
               key={match.id}
               accessibilityRole="button"
               style={styles.matchListItem}
-              onPress={() => onOpenMatch(match.id)}
+              onPress={() => onOpenMatch(match)}
             >
               {match.person.photos[0] ? (
                 <Image source={{ uri: match.person.photos[0].uri }} style={styles.matchAvatar} />
@@ -2604,7 +2799,11 @@ function ConversationScreen({
         )}
         <Text style={styles.conversationName}>{match.person.name}</Text>
       </View>
-      <ScrollView contentContainerStyle={styles.conversationMessages}>
+      <ScrollView
+        style={styles.conversationMessageScroll}
+        contentContainerStyle={styles.conversationMessages}
+        keyboardShouldPersistTaps="handled"
+      >
         {loading && <Text style={styles.emptyDescription}>Chargement des messages…</Text>}
         {!loading && messages.length === 0 && (
           <Text style={styles.emptyDescription}>
@@ -2723,6 +2922,9 @@ function ProfileScreen({
   onAddActivity: (activity: ActivityOption) => void;
   onRemoveActivity: (activityName: string) => void;
 }) {
+  const enteredAge = getAgeFromBirthDate(profileDetails.birthDate);
+  const validAge = enteredAge !== undefined && enteredAge >= 18 && enteredAge <= 120;
+
   return (
     <ScrollView contentContainerStyle={styles.secondaryContent}>
       <ScreenHeading
@@ -2794,27 +2996,25 @@ function ProfileScreen({
           onChangeText={(value) => onProfileFieldChange('name', value)}
         />
         <ProfileField
-          label="Âge (18 à 120 ans)"
-          value={profileDetails.age}
-          placeholder="Ex. 28"
+          label="Date de naissance"
+          value={profileDetails.birthDate}
+          placeholder="JJ/MM/AAAA"
           keyboardType="number-pad"
-          accessibilityHint="L’âge affiché doit être un nombre compris entre 18 et 120 ans."
-          onChangeText={(value) => onProfileFieldChange('age', value)}
+          accessibilityHint="Saisis ta date de naissance au format jour, mois, année."
+          onChangeText={(value) => onProfileFieldChange('birthDate', value)}
         />
-        {profileDetails.age.trim().length > 0 &&
-          (!Number.isInteger(Number(profileDetails.age)) ||
-            Number(profileDetails.age) < 18 ||
-            Number(profileDetails.age) > 120) && (
-            <Text style={styles.profileValidationText}>
-              <Text accessibilityLiveRegion="polite" accessibilityRole="alert">
-              L’âge affiché doit être un nombre compris entre 18 et 120 ans.
-              </Text>
-            </Text>
-          )}
-        <ProfileField
-          label="Ville"
+        {profileDetails.birthDate.trim().length > 0 && (
+          <Text
+            accessibilityLiveRegion="polite"
+            style={styles.profileAgeHint}
+          >
+            {validAge
+              ? `Âge calculé automatiquement : ${enteredAge} ans.`
+              : 'Entre une date valide correspondant à un âge de 18 à 120 ans.'}
+          </Text>
+        )}
+        <ProfileCityField
           value={profileDetails.city}
-          placeholder="Ex. Paris"
           onChangeText={(value) => onProfileFieldChange('city', value)}
         />
         <ProfileField
@@ -2824,11 +3024,14 @@ function ProfileScreen({
           multiline
           onChangeText={(value) => onProfileFieldChange('bio', value)}
         />
-        <ProfileField
+        <ProfileChoiceField
           label="Centres d’intérêt"
-          value={profileDetails.interests}
-          placeholder="Ex. cuisine, voyages, musique"
-          onChangeText={(value) => onProfileFieldChange('interests', value)}
+          options={profileChoices.interests}
+          selectedValues={parseProfileList(profileDetails.interests, [])}
+          multiple
+          onChangeSelection={(values) =>
+            onProfileFieldChange('interests', values.join(', '))
+          }
         />
         <ProfileField
           label="Métier"
@@ -2836,39 +3039,52 @@ function ProfileScreen({
           placeholder="Ex. infirmier"
           onChangeText={(value) => onProfileFieldChange('occupation', value)}
         />
-        <ProfileField
+        <ProfileChoiceField
           label="Études"
-          value={profileDetails.education}
-          placeholder="Facultatif"
-          onChangeText={(value) => onProfileFieldChange('education', value)}
+          options={profileChoices.education}
+          selectedValues={profileDetails.education ? [profileDetails.education] : []}
+          onChangeSelection={(values) =>
+            onProfileFieldChange('education', values[0] ?? '')
+          }
         />
-        <ProfileField
+        <ProfileChoiceField
           label="Taille"
-          value={profileDetails.height}
-          placeholder="Facultatif"
-          onChangeText={(value) => onProfileFieldChange('height', value)}
+          options={profileChoices.heights}
+          selectedValues={profileDetails.height ? [profileDetails.height] : []}
+          onChangeSelection={(values) =>
+            onProfileFieldChange('height', values[0] ?? '')
+          }
         />
-        <ProfileField
+        <ProfileChoiceField
           label="Langues"
-          value={profileDetails.languages}
-          placeholder="Ex. français, lingala"
-          onChangeText={(value) => onProfileFieldChange('languages', value)}
+          options={profileChoices.languages}
+          selectedValues={parseProfileList(profileDetails.languages, [])}
+          multiple
+          onChangeSelection={(values) =>
+            onProfileFieldChange('languages', values.join(', '))
+          }
         />
-        <ProfileField
+        <ProfileChoiceField
           label="Ce que je recherche"
-          value={profileDetails.lookingFor}
-          placeholder="Une relation sincère, par exemple"
-          multiline
-          onChangeText={(value) => onProfileFieldChange('lookingFor', value)}
+          options={profileChoices.lookingFor}
+          selectedValues={
+            profileDetails.lookingFor ? [profileDetails.lookingFor] : []
+          }
+          onChangeSelection={(values) =>
+            onProfileFieldChange('lookingFor', values[0] ?? '')
+          }
         />
-        <ProfileField
+        <ProfileChoiceField
           label="Mon quotidien"
-          value={profileDetails.lifestyle}
-          placeholder="Ex. ne fume pas, aime marcher"
-          onChangeText={(value) => onProfileFieldChange('lifestyle', value)}
+          options={profileChoices.lifestyle}
+          selectedValues={parseProfileList(profileDetails.lifestyle, [])}
+          multiple
+          onChangeSelection={(values) =>
+            onProfileFieldChange('lifestyle', values.join(', '))
+          }
         />
         <Text style={styles.demoNote}>
-          Sépare les centres d’intérêt, langues et habitudes par des virgules.
+          Sélectionne les options qui te correspondent.
           {isRealAccount
             ? ' Tes modifications sont enregistrées automatiquement sur ton compte.'
             : ' Ces données restent dans cette session de démonstration.'}
@@ -3216,13 +3432,199 @@ function ProfileField({
         onChangeText={onChangeText}
         multiline={multiline}
         keyboardType={keyboardType}
-        maxLength={multiline ? 500 : 80}
+        maxLength={
+          label === 'Date de naissance' ? 10 : multiline ? 500 : 80
+        }
         style={[
           styles.profileTextInput,
           multiline && styles.profileMultilineInput,
           language === 'ar' && styles.rtlInput,
         ]}
       />
+    </View>
+  );
+}
+
+function ProfileCityField({
+  value,
+  onChangeText,
+}: {
+  value: string;
+  onChangeText: (value: string) => void;
+}) {
+  const { language } = useLanguage();
+  const normalizedValue = normalizeCityName(value);
+  const hasExactMatch = profileChoices.cities.some(
+    (city) => normalizeCityName(city) === normalizedValue,
+  );
+  const suggestions =
+    normalizedValue.length < 3 || hasExactMatch
+      ? []
+      : profileChoices.cities
+          .map((city) => ({
+            city,
+            distance: getCityEditDistance(
+              normalizedValue,
+              normalizeCityName(city),
+            ),
+          }))
+          .filter(
+            (candidate) =>
+              normalizeCityName(candidate.city).includes(normalizedValue) ||
+              candidate.distance <= 2,
+          )
+          .sort((first, second) => first.distance - second.distance)
+          .slice(0, 5)
+          .map((candidate) => candidate.city);
+
+  return (
+    <View style={styles.profileField}>
+      <Text style={styles.profileFieldLabel}>Ville</Text>
+      <TextInput
+        accessibilityLabel={translateText('Ville', language)}
+        accessibilityHint={translateText(
+          'Écris ta ville ou choisis une suggestion pour corriger son orthographe.',
+          language,
+        )}
+        value={value}
+        placeholder="Ex. Marrakech"
+        placeholderTextColor="#6B5E63"
+        onChangeText={onChangeText}
+        onEndEditing={() =>
+          onChangeText(getCityCorrection(value) ?? value.trim())
+        }
+        maxLength={100}
+        style={[styles.profileTextInput, language === 'ar' && styles.rtlInput]}
+      />
+      {suggestions.length > 0 && (
+        <View style={styles.citySuggestions}>
+          <Text style={styles.citySuggestionsLabel}>Suggestions de ville</Text>
+          <View style={styles.profileOptions}>
+            {suggestions.map((city) => (
+              <Pressable
+                key={city}
+                accessibilityRole="button"
+                onPress={() => onChangeText(city)}
+                style={styles.profileOption}
+              >
+                <Text style={styles.profileOptionText}>{city}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function ProfileChoiceField({
+  label,
+  options,
+  selectedValues,
+  onChangeSelection,
+  multiple = false,
+}: {
+  label: string;
+  options: string[];
+  selectedValues: string[];
+  onChangeSelection: (values: string[]) => void;
+  multiple?: boolean;
+}) {
+  const { language } = useLanguage();
+  const [isOpen, setIsOpen] = useState(false);
+  const availableOptions = [
+    ...selectedValues.filter((value) => !options.includes(value)),
+    ...options,
+  ];
+
+  const selectOption = (option: string) => {
+    if (multiple) {
+      onChangeSelection(
+        selectedValues.includes(option)
+          ? selectedValues.filter((value) => value !== option)
+          : [...selectedValues, option],
+      );
+      return;
+    }
+
+    onChangeSelection(selectedValues[0] === option ? [] : [option]);
+    setIsOpen(false);
+  };
+
+  return (
+    <View style={styles.profileField}>
+      <Text style={styles.profileFieldLabel}>{label}</Text>
+      {multiple ? (
+        <View style={styles.profileOptions}>
+          {availableOptions.map((option) => {
+            const selected = selectedValues.includes(option);
+            return (
+              <Pressable
+                key={option}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                onPress={() => selectOption(option)}
+                style={[
+                  styles.profileOption,
+                  selected && styles.profileOptionSelected,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.profileOptionText,
+                    selected && styles.profileOptionSelectedText,
+                  ]}
+                >
+                  {option}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={translateText(label, language)}
+            accessibilityState={{ expanded: isOpen }}
+            onPress={() => setIsOpen((current) => !current)}
+            style={styles.profileSelectTrigger}
+          >
+            <Text style={styles.profileSelectValue}>
+              {selectedValues[0] ?? 'Choisir une option'}
+            </Text>
+            <Text style={styles.profileSelectArrow}>{isOpen ? '⌃' : '⌄'}</Text>
+          </Pressable>
+          {isOpen && (
+            <View style={styles.profileOptions}>
+              {availableOptions.map((option) => {
+                const selected = selectedValues[0] === option;
+                return (
+                  <Pressable
+                    key={option}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => selectOption(option)}
+                    style={[
+                      styles.profileOption,
+                      selected && styles.profileOptionSelected,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.profileOptionText,
+                        selected && styles.profileOptionSelectedText,
+                      ]}
+                    >
+                      {option}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </>
+      )}
     </View>
   );
 }
@@ -4448,6 +4850,8 @@ const styles = StyleSheet.create({
   },
   conversationScreen: {
     flex: 1,
+    minHeight: 0,
+    width: '100%',
   },
   conversationHeader: {
     minHeight: 62,
@@ -4489,6 +4893,10 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'flex-end',
     padding: 16,
+  },
+  conversationMessageScroll: {
+    flex: 1,
+    minHeight: 0,
   },
   messageBubble: {
     maxWidth: '82%',
@@ -4612,6 +5020,73 @@ const styles = StyleSheet.create({
     color: '#30252C',
     backgroundColor: '#FFFCFB',
     fontSize: 12,
+  },
+  profileAgeHint: {
+    color: '#6B5E63',
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: -7,
+    marginBottom: 11,
+  },
+  citySuggestions: {
+    marginTop: 6,
+  },
+  citySuggestionsLabel: {
+    color: '#6B5E63',
+    fontSize: 10,
+    marginBottom: 2,
+  },
+  profileSelectTrigger: {
+    minHeight: 43,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 11,
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+    borderRadius: 11,
+    backgroundColor: '#FFFCFB',
+  },
+  profileSelectValue: {
+    color: '#30252C',
+    fontSize: 12,
+  },
+  profileSelectArrow: {
+    color: '#8D5160',
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  profileOptions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+    padding: 9,
+    borderRadius: 11,
+    backgroundColor: '#FFFCFB',
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+    marginTop: 6,
+  },
+  profileOption: {
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: 17,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+  },
+  profileOptionSelected: {
+    backgroundColor: '#FCECEF',
+    borderColor: '#D98C9A',
+  },
+  profileOptionText: {
+    color: '#4C4146',
+    fontSize: 11,
+  },
+  profileOptionSelectedText: {
+    color: '#9B3347',
+    fontWeight: '700',
   },
   rtlInput: {
     writingDirection: 'rtl',
