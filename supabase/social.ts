@@ -174,6 +174,22 @@ export function getAgeFromBirthDate(value: string): number | undefined {
   );
 }
 
+export function getEditableProfileAge(
+  details: Pick<EditableProfile, 'birthDate' | 'age'>,
+): number | undefined {
+  const calculatedAge = getAgeFromBirthDate(details.birthDate);
+  if (calculatedAge !== undefined || details.birthDate.trim()) {
+    return calculatedAge;
+  }
+
+  if (!details.age.trim()) {
+    return undefined;
+  }
+
+  const savedAge = Number(details.age);
+  return Number.isInteger(savedAge) ? savedAge : undefined;
+}
+
 function toDatabaseBirthDate(value: string): string | null {
   if (getAgeFromBirthDate(value) === undefined) {
     return null;
@@ -330,7 +346,11 @@ export async function loadMyProfile(userId: string): Promise<{
     details: {
       name: profile.display_name,
       birthDate,
-      age: getAgeFromBirthDate(birthDate)?.toString() ?? '',
+      age:
+        getEditableProfileAge({
+          birthDate,
+          age: profile.age?.toString() ?? '',
+        })?.toString() ?? '',
       gender: profile.gender,
       sexualOrientation: profile.sexual_orientation,
       preferredOrientations: profile.preferred_orientations.join(', '),
@@ -368,10 +388,11 @@ export async function saveMyProfile(
     throw new Error('Le rayon de recherche doit être compris entre 1 et 500 km.');
   }
 
-  const computedAge = getAgeFromBirthDate(details.birthDate);
-  const age = computedAge !== undefined && computedAge >= 18 && computedAge <= 120
-    ? computedAge
-    : null;
+  const resolvedAge = getEditableProfileAge(details);
+  const age =
+    resolvedAge !== undefined && resolvedAge >= 18 && resolvedAge <= 120
+      ? resolvedAge
+      : null;
   const { data, error } = await getSupabaseClient()
     .from('profiles')
     .update({

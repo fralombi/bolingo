@@ -32,6 +32,7 @@ import {
   loadMatches,
   loadMessages,
   loadMyProfile,
+  getEditableProfileAge,
   getAgeFromBirthDate,
   proposeMatchActivities,
   respondToActivityProposal,
@@ -676,6 +677,21 @@ function BolingoApp() {
     }
 
     const timer = setTimeout(() => {
+      const age = getEditableProfileAge(profileDetails);
+      if (
+        isDiscoverable &&
+        (!age ||
+          age < 18 ||
+          age > 120 ||
+          !profileDetails.name.trim() ||
+          !profileDetails.city.trim())
+      ) {
+        setNotice(
+          'Pour enregistrer ton profil visible, renseigne un prénom, une ville et un âge valide (18 ans minimum), ou masque-le le temps de le compléter.',
+        );
+        return;
+      }
+
       saveMyProfile(authUserId, profileDetails, myActivities).catch((error: unknown) => {
         setNotice(
           error instanceof Error
@@ -685,7 +701,14 @@ function BolingoApp() {
       });
     }, 700);
     return () => clearTimeout(timer);
-  }, [authUserId, isRealAccount, accountDataReady, profileDetails, myActivities]);
+  }, [
+    authUserId,
+    isRealAccount,
+    accountDataReady,
+    isDiscoverable,
+    profileDetails,
+    myActivities,
+  ]);
 
   useEffect(() => {
     if (!isRealAccount || !activeMatchId) {
@@ -927,7 +950,7 @@ function BolingoApp() {
     ) ??
     discoveryProfiles.find((profile) => !blockedProfileIds.includes(profile.id)) ??
     null;
-  const enteredAge = getAgeFromBirthDate(profileDetails.birthDate);
+  const enteredAge = getEditableProfileAge(profileDetails);
   const validAge = enteredAge !== undefined && enteredAge >= 18 && enteredAge <= 120;
   const personalProfile: Person = {
     ...myProfile,
@@ -1126,7 +1149,9 @@ function BolingoApp() {
     }
 
     try {
-      await saveMyProfile(authUserId, profileDetails, myActivities);
+      if (shouldPublish) {
+        await saveMyProfile(authUserId, profileDetails, myActivities);
+      }
       await setProfileDiscoverability(authUserId, shouldPublish);
       setIsDiscoverable(shouldPublish);
       setNotice(
@@ -1185,7 +1210,9 @@ function BolingoApp() {
         ? {
             ...current,
             birthDate: value,
-            age: getAgeFromBirthDate(value)?.toString() ?? '',
+            age:
+              getAgeFromBirthDate(value)?.toString() ??
+              (value.trim() ? '' : current.age),
           }
         : { ...current, [field]: value },
     );
