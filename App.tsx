@@ -53,12 +53,12 @@ import {
 
 type Tab = 'discover' | 'likes' | 'chats' | 'profile' | 'plus';
 type InfoPage = 'settings' | 'help' | 'terms' | 'privacy';
-type AuthMethod = 'google' | 'phone' | 'email';
-
 type Person = {
   id: string;
   name: string;
   age?: number;
+  gender: string;
+  sexualOrientation: string;
   city: string;
   distance: string;
   distanceKm: number;
@@ -86,6 +86,7 @@ type SafetyFlow = {
 };
 
 const maxProfilePhotos = 6;
+const productionAppUrl = 'https://bolingo-ten.vercel.app/';
 
 const reportReasons = [
   'Faux profil ou usurpation',
@@ -99,6 +100,8 @@ const people: Person[] = [
     id: 'aicha',
     name: 'Aïcha',
     age: 27,
+    gender: 'Femme',
+    sexualOrientation: 'Hétérosexuel(le)',
     city: 'Paris',
     distance: 'À 3 km',
     distanceKm: 3,
@@ -122,6 +125,8 @@ const people: Person[] = [
     id: 'maya',
     name: 'Maya',
     age: 29,
+    gender: 'Femme',
+    sexualOrientation: 'Bisexuel(le)',
     city: 'Lyon',
     distance: 'À 8 km',
     distanceKm: 8,
@@ -144,6 +149,8 @@ const people: Person[] = [
     id: 'ines',
     name: 'Inès',
     age: 26,
+    gender: 'Femme',
+    sexualOrientation: 'Hétérosexuel(le)',
     city: 'Paris',
     distance: 'À 5 km',
     distanceKm: 5,
@@ -165,8 +172,6 @@ const people: Person[] = [
 ];
 
 const profilesByDistance = [...people].sort((first, second) => first.distanceKm - second.distanceKm);
-const maxProfileDistance = Math.max(...people.map((profile) => profile.distanceKm));
-const initialDiscoveryRadiusKm = 5;
 const likesWindowMs = 24 * 60 * 60 * 1000;
 
 const activityCatalog: ActivityOption[] = [
@@ -260,9 +265,77 @@ const profileChoices = {
   ],
 };
 
+const genderOptions = ['Homme', 'Femme', 'Autre', 'Couple'];
+const orientationOptions = [
+  'Hétérosexuel(le)',
+  'Homosexuel(le)',
+  'Bisexuel(le)',
+  'Pansexuel(le)',
+  'Asexuel(le)',
+  'Queer',
+  'Autre',
+  'Préfère ne pas répondre',
+];
+
+const cityCoordinates: Record<string, [number, number]> = {
+  agadir: [30.4278, -9.5981],
+  benimellal: [32.3373, -6.3498],
+  casablanca: [33.5731, -7.5898],
+  dakhla: [23.6848, -15.957],
+  eljadida: [33.2316, -8.5007],
+  essaouira: [31.5085, -9.7595],
+  fes: [34.0331, -5.0003],
+  kenitra: [34.261, -6.5802],
+  laayoune: [27.1536, -13.2033],
+  lille: [50.6292, 3.0573],
+  lyon: [45.764, 4.8357],
+  marrakech: [31.6295, -7.9811],
+  marseille: [43.2965, 5.3698],
+  meknes: [33.8935, -5.5473],
+  mohammedia: [33.6866, -7.383],
+  nador: [35.1681, -2.9335],
+  nantes: [47.2184, -1.5536],
+  nice: [43.7102, 7.262],
+  oujda: [34.6814, -1.9086],
+  paris: [48.8566, 2.3522],
+  rabat: [34.0209, -6.8416],
+  safi: [32.2994, -9.2372],
+  sale: [34.0531, -6.7985],
+  tanger: [35.7595, -5.834],
+  tetouan: [35.5889, -5.3626],
+  toulouse: [43.6047, 1.4442],
+  bruxelles: [50.8503, 4.3517],
+};
+
+function getCityCoordinates(city: string): [number, number] | undefined {
+  return cityCoordinates[normalizeCityName(city)];
+}
+
+function getDistanceBetweenCities(first: string, second: string): number | undefined {
+  const firstCoordinates = getCityCoordinates(first);
+  const secondCoordinates = getCityCoordinates(second);
+  if (!firstCoordinates || !secondCoordinates) {
+    return undefined;
+  }
+
+  const radians = (degrees: number) => degrees * (Math.PI / 180);
+  const [firstLatitude, firstLongitude] = firstCoordinates.map(radians);
+  const [secondLatitude, secondLongitude] = secondCoordinates.map(radians);
+  const latitudeDifference = secondLatitude - firstLatitude;
+  const longitudeDifference = secondLongitude - firstLongitude;
+  const haversine =
+    Math.sin(latitudeDifference / 2) ** 2 +
+    Math.cos(firstLatitude) *
+      Math.cos(secondLatitude) *
+      Math.sin(longitudeDifference / 2) ** 2;
+  return Math.round(6371 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine)));
+}
+
 const myProfile: Person = {
   id: 'self',
   name: 'Ton prénom',
+  gender: '',
+  sexualOrientation: '',
   city: 'Ta ville à ajouter',
   distance: '',
   distanceKm: 0,
@@ -284,6 +357,10 @@ const emptyEditableProfile: EditableProfile = {
   name: '',
   birthDate: '',
   age: '',
+  gender: '',
+  sexualOrientation: '',
+  preferredOrientations: '',
+  searchRadiusKm: '50',
   city: '',
   bio: '',
   interests: '',
@@ -368,6 +445,8 @@ function toPerson(profile: SocialProfile): Person {
     id: profile.id,
     name: profile.name,
     age: profile.age,
+    gender: profile.gender,
+    sexualOrientation: profile.sexualOrientation,
     city: profile.city,
     distance: '',
     distanceKm: 0,
@@ -450,7 +529,6 @@ function BolingoApp() {
   const [currentProfileId, setCurrentProfileId] = useState<string | null>(
     profilesByDistance[0]?.id ?? null,
   );
-  const [distanceRadiusKm, setDistanceRadiusKm] = useState(initialDiscoveryRadiusKm);
   const [likesUsed, setLikesUsed] = useState(0);
   const [lastLikeAt, setLastLikeAt] = useState<number | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
@@ -458,8 +536,43 @@ function BolingoApp() {
   const isRealAccount = Boolean(authUserId && !hasEnteredDemo);
   const profilePhotos = profilePhotoItems.map((photo) => photo.uri);
   const availableProfiles: Person[] = isRealAccount
-    ? liveProfiles.map(toPerson)
+    ? liveProfiles.map((profile) => {
+        const distanceKm = getDistanceBetweenCities(
+          profileDetails.city,
+          profile.city,
+        );
+        return {
+          ...toPerson(profile),
+          distanceKm: distanceKm ?? 0,
+          distance: distanceKm === undefined ? '' : `À ${distanceKm} km`,
+        };
+      })
     : profilesByDistance;
+  const selectedOrientations = parseProfileList(
+    profileDetails.preferredOrientations,
+    [],
+  );
+  const searchRadiusKm = Number(profileDetails.searchRadiusKm) || 50;
+  const hasSearchCityCoordinates = Boolean(getCityCoordinates(profileDetails.city));
+  const discoveryProfiles = availableProfiles.filter((profile) => {
+    if (
+      selectedOrientations.length > 0 &&
+      !selectedOrientations.includes(profile.sexualOrientation)
+    ) {
+      return false;
+    }
+
+    if (!isRealAccount) {
+      return profile.distanceKm <= searchRadiusKm;
+    }
+
+    if (!hasSearchCityCoordinates) {
+      return true;
+    }
+
+    const distance = getDistanceBetweenCities(profileDetails.city, profile.city);
+    return distance !== undefined && distance <= searchRadiusKm;
+  });
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -808,10 +921,12 @@ function BolingoApp() {
     }
   };
   const person =
-    availableProfiles.find(
+    discoveryProfiles.find(
       (profile) =>
         profile.id === currentProfileId && !blockedProfileIds.includes(profile.id),
-    ) ?? null;
+    ) ??
+    discoveryProfiles.find((profile) => !blockedProfileIds.includes(profile.id)) ??
+    null;
   const enteredAge = getAgeFromBirthDate(profileDetails.birthDate);
   const validAge = enteredAge !== undefined && enteredAge >= 18 && enteredAge <= 120;
   const personalProfile: Person = {
@@ -819,6 +934,8 @@ function BolingoApp() {
     isDemo: !isRealAccount,
     name: profileDetails.name.trim() || myProfile.name,
     age: validAge ? enteredAge : undefined,
+    gender: profileDetails.gender,
+    sexualOrientation: profileDetails.sexualOrientation,
     city: profileDetails.city.trim() || myProfile.city,
     image: profilePhotos[0],
     images: profilePhotos,
@@ -869,15 +986,13 @@ function BolingoApp() {
         ? [...likedProfileIds, person.id]
         : likedProfileIds;
     const nextSeenIds = [...seenProfileIds, person.id];
-    const unseenProfiles = availableProfiles.filter(
+    const unseenProfiles = discoveryProfiles.filter(
       (profile) =>
         !blockedProfileIds.includes(profile.id) &&
         !nextLikedIds.includes(profile.id) &&
         !nextSeenIds.includes(profile.id),
     );
-    const nearestInRadius = unseenProfiles.find(
-      (profile) => profile.distanceKm <= distanceRadiusKm,
-    );
+    const nearestInRadius = unseenProfiles[0];
 
     if (liked) {
       setLikedProfileIds(nextLikedIds);
@@ -887,17 +1002,8 @@ function BolingoApp() {
     if (nearestInRadius) {
       setCurrentProfileId(nearestInRadius.id);
       setNotice(feedback);
-    } else if (unseenProfiles.length > 0) {
-      const nearestOutsideRadius = unseenProfiles[0];
-      const expandedRadius = Math.min(
-        Math.max(maxProfileDistance, ...availableProfiles.map((item) => item.distanceKm)),
-        Math.max(distanceRadiusKm + 5, nearestOutsideRadius.distanceKm),
-      );
-      setDistanceRadiusKm(expandedRadius);
-      setCurrentProfileId(nearestOutsideRadius.id);
-      setNotice(`${feedback} Rayon élargi à ${expandedRadius} km.`);
     } else {
-      const profilesNotLiked = availableProfiles.filter(
+      const profilesNotLiked = discoveryProfiles.filter(
         (profile) =>
           !blockedProfileIds.includes(profile.id) &&
           !nextLikedIds.includes(profile.id),
@@ -905,7 +1011,6 @@ function BolingoApp() {
 
       if (profilesNotLiked.length > 0) {
         setSeenProfileIds([]);
-        setDistanceRadiusKm(initialDiscoveryRadiusKm);
         setCurrentProfileId(profilesNotLiked[0].id);
         setNotice(`${feedback} Les profils non likés reviennent dans la découverte.`);
       } else {
@@ -975,10 +1080,6 @@ function BolingoApp() {
     const remaining = profilePhotoItems.filter((item) => item.uri !== uri);
     if (isRealAccount) {
       try {
-        if (isDiscoverable && remaining.length === 0 && authUserId) {
-          await setProfileDiscoverability(authUserId, false);
-          setIsDiscoverable(false);
-        }
         await deleteProfilePhoto(photo);
         await reorderProfilePhotos(remaining);
         setProfilePhotoItems(remaining);
@@ -1020,10 +1121,6 @@ function BolingoApp() {
     if (shouldPublish) {
       if (!validAge || !profileDetails.name.trim() || !profileDetails.city.trim()) {
         setNotice('Ajoute ton prénom, ta ville et un âge valide (18 ans minimum).');
-        return;
-      }
-      if (profilePhotoItems.length === 0) {
-        setNotice('Ajoute au moins une photo avant de publier ton profil.');
         return;
       }
     }
@@ -1249,7 +1346,6 @@ function BolingoApp() {
     setBlockedProfileIds([]);
     setReportedProfileIds([]);
     setCurrentProfileId(profilesByDistance[0]?.id ?? null);
-    setDistanceRadiusKm(initialDiscoveryRadiusKm);
     setLikesUsed(0);
     setLastLikeAt(null);
     setClockNow(Date.now());
@@ -1288,14 +1384,6 @@ function BolingoApp() {
             setAuthUserId(userId);
             setNotice(message);
             setTimeout(() => setNotice(''), 5000);
-          }}
-          onSelectMethod={(method: AuthMethod) => {
-            const notices: Record<AuthMethod, string> = {
-              google: 'La connexion Google n’est pas encore configurée dans Supabase.',
-              phone: 'La connexion par téléphone n’est pas encore configurée dans Supabase.',
-              email: '',
-            };
-            setAuthNotice(notices[method]);
           }}
           onContinueDemo={() => {
             setAuthNotice('');
@@ -1650,9 +1738,14 @@ function BolingoApp() {
                 <Text style={styles.pageTitle}>Fais de belles rencontres.</Text>
                 <Text style={styles.discoveryRadius}>
                   {isRealAccount
-                    ? 'Profils disponibles près de toi'
-                    : `Profils proches d’abord · rayon actuel : ${distanceRadiusKm} km`}
+                    ? `Rayon : ${searchRadiusKm} km · centre de ${profileDetails.city || 'ta ville'}`
+                    : `Profils dans un rayon de ${searchRadiusKm} km`}
                 </Text>
+                {isRealAccount && !hasSearchCityCoordinates && (
+                  <Text style={styles.safetyHint}>
+                    Choisis une ville suggérée pour activer le calcul du rayon par ville.
+                  </Text>
+                )}
                 <View style={styles.likesQuota}>
                   <Text style={styles.likesQuotaTitle}>
                     {`Likes disponibles : ${likesRemaining}/${likeLimit}`}
@@ -1674,6 +1767,16 @@ function BolingoApp() {
                   imageStyle={styles.personPhotoImage}
                   resizeMode="cover"
                 >
+                  {!person.image && (
+                    <View pointerEvents="none" style={styles.personPhotoPlaceholder}>
+                      <Text style={styles.personPhotoPlaceholderInitial}>
+                        {person.name.slice(0, 1).toLocaleUpperCase('fr-FR')}
+                      </Text>
+                      <Text style={styles.personPhotoPlaceholderLabel}>
+                        Photo non renseignée
+                      </Text>
+                    </View>
+                  )}
                   <View style={styles.photoTopRow}>
                     <View style={styles.verifiedBadge}>
                       <Text style={styles.verifiedText}>
@@ -1758,7 +1861,14 @@ function BolingoApp() {
               </Text>
             </ScrollView>
           ) : (
-            <NoProfilesScreen isDemo={!isRealAccount} />
+            <NoProfilesScreen
+              isDemo={!isRealAccount}
+              filterHint={
+                availableProfiles.length > 0 && discoveryProfiles.length === 0
+                  ? 'Aucun profil ne correspond à ton rayon ou à tes orientations sélectionnées. Modifie tes filtres dans Mon profil.'
+                  : undefined
+              }
+            />
           )
         ) : null}
 
@@ -1799,6 +1909,9 @@ function BolingoApp() {
             profileDetails={profileDetails}
             profileCompletion={profileCompletion}
             onProfileFieldChange={updateProfileField}
+            onSearchRadiusChange={(radius) =>
+              updateProfileField('searchRadiusKm', String(radius))
+            }
             photos={profilePhotos}
             isRealAccount={isRealAccount}
             language={language}
@@ -1913,23 +2026,137 @@ function AuthScreen({
   notice,
   supabaseConfigured,
   onAuthSuccess,
-  onSelectMethod,
   onContinueDemo,
 }: {
   notice: string;
   supabaseConfigured: boolean;
   onAuthSuccess: (userId: string, notice: string) => void;
-  onSelectMethod: (method: AuthMethod) => void;
   onContinueDemo: () => void;
 }) {
   const { language } = useLanguage();
-  const [selectedMethod, setSelectedMethod] = useState<AuthMethod | null>(null);
+  const [selectedMethod, setSelectedMethod] = useState<
+    'google' | 'phone' | 'email' | null
+  >(null);
   const [isSignUp, setIsSignUp] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [phone, setPhone] = useState('');
+  const [phoneCode, setPhoneCode] = useState('');
+  const [phoneCodeSent, setPhoneCodeSent] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const submitGoogleAuth = async () => {
+    if (!supabaseConfigured) {
+      setFeedback('La configuration Supabase est incomplète.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setFeedback('');
+    try {
+      const { data, error } = await getSupabaseClient().auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo:
+            Platform.OS === 'web'
+              ? productionAppUrl
+              : Linking.createURL('auth/callback'),
+          skipBrowserRedirect: Platform.OS !== 'web',
+        },
+      });
+      if (error) {
+        throw error;
+      }
+      if (Platform.OS !== 'web') {
+        if (!data.url) {
+          throw new Error('Supabase n’a pas fourni le lien de connexion Google.');
+        }
+        await Linking.openURL(data.url);
+      }
+    } catch (error: unknown) {
+      setFeedback(
+        error instanceof Error
+          ? error.message
+          : 'La connexion Google a échoué. Vérifie la configuration Supabase.',
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const submitPhoneAuth = async () => {
+    const normalizedPhone = phone.trim().replace(/[\s().-]/g, '');
+    if (!/^\+[1-9]\d{7,14}$/.test(normalizedPhone)) {
+      setFeedback('Saisis ton numéro au format international, par exemple +212600000000.');
+      return;
+    }
+    if (!supabaseConfigured) {
+      setFeedback('La configuration Supabase est incomplète.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setFeedback('');
+    try {
+      const { error } = await getSupabaseClient().auth.signInWithOtp({
+        phone: normalizedPhone,
+        options: { shouldCreateUser: true },
+      });
+      if (error) {
+        throw error;
+      }
+      setPhone(normalizedPhone);
+      setPhoneCodeSent(true);
+      setFeedback('Code envoyé par SMS. Saisis-le ci-dessous pour confirmer ton numéro.');
+    } catch (error: unknown) {
+      setFeedback(
+        error instanceof Error
+          ? error.message
+          : 'Impossible d’envoyer le code SMS. Vérifie la configuration du fournisseur SMS.',
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const verifyPhoneCode = async () => {
+    const normalizedPhone = phone.trim().replace(/[\s().-]/g, '');
+    const token = phoneCode.trim();
+    if (!/^\d{6}$/.test(token)) {
+      setFeedback('Saisis le code à 6 chiffres reçu par SMS.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setFeedback('');
+    try {
+      const { data, error } = await getSupabaseClient().auth.verifyOtp({
+        phone: normalizedPhone,
+        token,
+        type: 'sms',
+      });
+      if (error) {
+        throw error;
+      }
+      if (!data.user) {
+        throw new Error('Supabase n’a pas retourné de compte utilisateur.');
+      }
+      onAuthSuccess(
+        data.user.id,
+        'Connexion réussie. Le profil de rencontre reste à configurer dans l’application.',
+      );
+    } catch (error: unknown) {
+      setFeedback(
+        error instanceof Error
+          ? error.message
+          : 'Le code SMS n’a pas pu être vérifié.',
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const submitEmailAuth = async () => {
     const normalizedEmail = email.trim().toLowerCase();
@@ -1956,7 +2183,7 @@ function AuthScreen({
           password,
           options: {
             data: { display_name: displayName.trim() },
-            emailRedirectTo: Linking.createURL('auth/callback'),
+            emailRedirectTo: productionAppUrl,
           },
         });
         if (error) {
@@ -2028,8 +2255,9 @@ function AuthScreen({
             onPress={() => {
               setSelectedMethod('google');
               setFeedback('');
-              onSelectMethod('google');
+              void submitGoogleAuth();
             }}
+            disabled={isSubmitting}
             style={styles.authMethodButton}
           >
             <Text accessible={false} style={styles.authMethodIcon}>G</Text>
@@ -2043,7 +2271,8 @@ function AuthScreen({
             onPress={() => {
               setSelectedMethod('phone');
               setFeedback('');
-              onSelectMethod('phone');
+              setPhoneCodeSent(false);
+              setPhoneCode('');
             }}
             style={styles.authMethodButton}
           >
@@ -2055,7 +2284,6 @@ function AuthScreen({
             onPress={() => {
               setSelectedMethod('email');
               setFeedback('');
-              onSelectMethod('email');
             }}
             style={styles.authMethodButton}
           >
@@ -2063,6 +2291,66 @@ function AuthScreen({
             <Text style={styles.authMethodTitle}>Continuer avec e-mail</Text>
           </Pressable>
         </View>
+
+        {selectedMethod === 'phone' && (
+          <View style={styles.authForm}>
+            <TextInput
+              accessibilityLabel={translateText('Numéro de téléphone', language)}
+              autoComplete="tel"
+              autoCapitalize="none"
+              keyboardType="phone-pad"
+              onChangeText={setPhone}
+              placeholder="+212 6 00 00 00 00"
+              style={styles.authInput}
+              textContentType="telephoneNumber"
+              value={phone}
+              editable={!phoneCodeSent}
+            />
+            {phoneCodeSent && (
+              <TextInput
+                accessibilityLabel={translateText('Code reçu par SMS', language)}
+                autoComplete="one-time-code"
+                keyboardType="number-pad"
+                maxLength={6}
+                onChangeText={setPhoneCode}
+                onSubmitEditing={() => void verifyPhoneCode()}
+                placeholder="Code à 6 chiffres"
+                returnKeyType="go"
+                style={styles.authInput}
+                textContentType="oneTimeCode"
+                value={phoneCode}
+              />
+            )}
+            <Pressable
+              accessibilityRole="button"
+              disabled={isSubmitting}
+              onPress={() => void (phoneCodeSent ? verifyPhoneCode() : submitPhoneAuth())}
+              style={[styles.primaryButton, isSubmitting && styles.disabledButton]}
+            >
+              <Text style={styles.primaryButtonText}>
+                {isSubmitting
+                  ? 'Patiente…'
+                  : phoneCodeSent
+                    ? 'Vérifier le code'
+                    : 'Recevoir un code par SMS'}
+              </Text>
+            </Pressable>
+            {phoneCodeSent && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={isSubmitting}
+                onPress={() => {
+                  setPhoneCodeSent(false);
+                  setPhoneCode('');
+                  setFeedback('');
+                }}
+                style={styles.authModeToggle}
+              >
+                <Text style={styles.authModeToggleText}>Modifier le numéro</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
 
         {selectedMethod === 'email' && (
           <View style={styles.authForm}>
@@ -2148,7 +2436,7 @@ function AuthScreen({
         )}
         <Text style={styles.authDemoNote}>
           {supabaseConfigured
-            ? 'Les inscriptions et connexions par e-mail passent par Supabase.'
+            ? 'Google, SMS et e-mail utilisent Supabase Auth. Les fournisseurs Google et SMS doivent être activés dans Supabase.'
             : 'La connexion réelle sera activée après la configuration de Supabase.'}
         </Text>
         <Pressable
@@ -2380,6 +2668,8 @@ function FullProfileScreen({
 
       <View style={styles.detailSection}>
         <Text style={styles.detailHeading}>Quelques détails</Text>
+        <DetailRow label="Genre" value={person.gender} />
+        <DetailRow label="Orientation sexuelle" value={person.sexualOrientation} />
         <DetailRow label="Métier" value={person.occupation} />
         <DetailRow label="Études" value={person.education} />
         <DetailRow label="Taille" value={person.height} />
@@ -2857,7 +3147,13 @@ function MatchQueueScreen({
   );
 }
 
-function NoProfilesScreen({ isDemo }: { isDemo: boolean }) {
+function NoProfilesScreen({
+  isDemo,
+  filterHint,
+}: {
+  isDemo: boolean;
+  filterHint?: string;
+}) {
   return (
     <View style={styles.noProfilesContent}>
       <View style={styles.emptyIcon}>
@@ -2867,9 +3163,10 @@ function NoProfilesScreen({ isDemo }: { isDemo: boolean }) {
         {isDemo ? 'Tu as aimé tous les profils disponibles' : 'Pas encore de profil disponible'}
       </Text>
       <Text style={styles.emptyDescription}>
-        {isDemo
-          ? 'De nouveaux profils apparaîtront ici lorsqu’ils seront ajoutés à Bolingo.'
-          : 'Les profils apparaîtront ici lorsque des membres auront publié leur profil dans ta région.'}
+        {filterHint ??
+          (isDemo
+            ? 'De nouveaux profils apparaîtront ici lorsqu’ils seront ajoutés à Bolingo.'
+            : 'Les profils apparaîtront ici lorsque des membres auront publié leur profil dans ta région.')}
       </Text>
       {isDemo && (
         <Text style={styles.demoNote}>
@@ -3275,6 +3572,7 @@ function ProfileScreen({
   profileDetails,
   profileCompletion,
   onProfileFieldChange,
+  onSearchRadiusChange,
   photos,
   isRealAccount,
   language,
@@ -3294,6 +3592,7 @@ function ProfileScreen({
   profileDetails: EditableProfile;
   profileCompletion: number;
   onProfileFieldChange: (field: keyof EditableProfile, value: string) => void;
+  onSearchRadiusChange: (radius: number) => void;
   photos: string[];
   isRealAccount: boolean;
   language: Language;
@@ -3308,9 +3607,6 @@ function ProfileScreen({
   onAddActivity: (activity: ActivityOption) => void;
   onRemoveActivity: (activityName: string) => void;
 }) {
-  const enteredAge = getAgeFromBirthDate(profileDetails.birthDate);
-  const validAge = enteredAge !== undefined && enteredAge >= 18 && enteredAge <= 120;
-
   return (
     <ScrollView contentContainerStyle={styles.secondaryContent}>
       <ScreenHeading
@@ -3381,24 +3677,43 @@ function ProfileScreen({
           placeholder="Ex. Alex"
           onChangeText={(value) => onProfileFieldChange('name', value)}
         />
-        <ProfileField
-          label="Date de naissance"
+        <DateOfBirthField
           value={profileDetails.birthDate}
-          placeholder="JJ/MM/AAAA"
-          keyboardType="number-pad"
-          accessibilityHint="Saisis ta date de naissance au format jour, mois, année."
           onChangeText={(value) => onProfileFieldChange('birthDate', value)}
         />
-        {profileDetails.birthDate.trim().length > 0 && (
-          <Text
-            accessibilityLiveRegion="polite"
-            style={styles.profileAgeHint}
-          >
-            {validAge
-              ? `Âge calculé automatiquement : ${enteredAge} ans.`
-              : 'Entre une date valide correspondant à un âge de 18 à 120 ans.'}
-          </Text>
-        )}
+        <ProfileChoiceField
+          label="Genre"
+          options={genderOptions}
+          selectedValues={profileDetails.gender ? [profileDetails.gender] : []}
+          onChangeSelection={(values) =>
+            onProfileFieldChange('gender', values[0] ?? '')
+          }
+        />
+        <ProfileChoiceField
+          label="Mon orientation sexuelle"
+          options={orientationOptions}
+          selectedValues={
+            profileDetails.sexualOrientation
+              ? [profileDetails.sexualOrientation]
+              : []
+          }
+          onChangeSelection={(values) =>
+            onProfileFieldChange('sexualOrientation', values[0] ?? '')
+          }
+        />
+        <ProfileChoiceField
+          label="Orientations des profils à afficher"
+          options={orientationOptions}
+          selectedValues={parseProfileList(profileDetails.preferredOrientations, [])}
+          multiple
+          onChangeSelection={(values) =>
+            onProfileFieldChange('preferredOrientations', values.join(', '))
+          }
+        />
+        <DistanceRadiusField
+          value={Number(profileDetails.searchRadiusKm) || 50}
+          onChange={onSearchRadiusChange}
+        />
         <ProfileCityField
           value={profileDetails.city}
           onChangeText={(value) => onProfileFieldChange('city', value)}
@@ -3560,6 +3875,216 @@ function ProfileScreen({
         </Text>
       </Pressable>
     </ScrollView>
+  );
+}
+
+function DateOfBirthField({
+  value,
+  onChangeText,
+}: {
+  value: string;
+  onChangeText: (value: string) => void;
+}) {
+  const parsedDate = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+  const [day, setDay] = useState(parsedDate?.[1] ?? '');
+  const [month, setMonth] = useState(parsedDate?.[2] ?? '');
+  const [year, setYear] = useState(parsedDate?.[3] ?? '');
+  const { language } = useLanguage();
+  const currentYear = new Date().getFullYear();
+  const monthOptions = Array.from({ length: 12 }, (_, index) => {
+    const label = new Date(2020, index, 1).toLocaleString('fr-FR', {
+      month: 'long',
+    });
+    return {
+      value: String(index + 1).padStart(2, '0'),
+      label: `${label.charAt(0).toLocaleUpperCase('fr-FR')}${label.slice(1)}`,
+    };
+  });
+  const yearOptions = Array.from(
+    { length: 103 },
+    (_, index) => String(currentYear - 18 - index),
+  );
+  const updateDatePart = (
+    field: 'day' | 'month' | 'year',
+    selectedValue: string,
+  ) => {
+    const next = {
+      day: field === 'day' ? selectedValue : day,
+      month: field === 'month' ? selectedValue : month,
+      year: field === 'year' ? selectedValue : year,
+    };
+    setDay(next.day);
+    setMonth(next.month);
+    setYear(next.year);
+    if (next.day && next.month && next.year) {
+      onChangeText(
+        `${next.day.padStart(2, '0')}/${next.month.padStart(2, '0')}/${next.year}`,
+      );
+    }
+  };
+  const completeDate =
+    day && month && year
+      ? `${day.padStart(2, '0')}/${month.padStart(2, '0')}/${year}`
+      : '';
+  const calculatedAge = getAgeFromBirthDate(completeDate);
+
+  useEffect(() => {
+    const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+    if (match) {
+      setDay(match[1]);
+      setMonth(match[2]);
+      setYear(match[3]);
+    } else if (!value) {
+      setDay('');
+      setMonth('');
+      setYear('');
+    }
+  }, [value]);
+
+  return (
+    <View style={styles.profileField}>
+      <Text style={styles.profileFieldLabel}>Date de naissance</Text>
+      <View style={styles.birthDateRow}>
+        <DateDropdown
+          label="Jour"
+          value={day}
+          options={Array.from({ length: 31 }, (_, index) => {
+            const value = String(index + 1).padStart(2, '0');
+            return { value, label: value };
+          })}
+          onSelect={(next) => updateDatePart('day', next)}
+        />
+        <DateDropdown
+          label="Mois"
+          value={month}
+          options={monthOptions}
+          onSelect={(next) => updateDatePart('month', next)}
+        />
+        <DateDropdown
+          label="Année"
+          value={year}
+          options={yearOptions.map((option) => ({ value: option, label: option }))}
+          onSelect={(next) => updateDatePart('year', next)}
+        />
+      </View>
+      <Text accessibilityLiveRegion="polite" style={styles.profileAgeHint}>
+        {!completeDate
+          ? 'Choisis le jour, le mois et l’année.'
+          : calculatedAge !== undefined && calculatedAge >= 18 && calculatedAge <= 120
+            ? `Âge calculé automatiquement : ${calculatedAge} ans.`
+            : 'La date doit correspondre à un âge de 18 à 120 ans.'}
+      </Text>
+      {completeDate && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onChangeText('')}
+          style={styles.clearBirthDateButton}
+        >
+          <Text style={styles.profileChoiceHint}>Effacer la date de naissance</Text>
+        </Pressable>
+      )}
+      <Text style={styles.profileChoiceHint}>
+        {translateText('La date exacte ne sera pas affichée sur ton profil.', language)}
+      </Text>
+    </View>
+  );
+}
+
+function DateDropdown({
+  label,
+  value,
+  options,
+  onSelect,
+}: {
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onSelect: (value: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const selectedLabel = options.find((option) => option.value === value)?.label;
+  const { language } = useLanguage();
+
+  return (
+    <View style={styles.dateDropdownColumn}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={translateText(label, language)}
+        accessibilityState={{ expanded: isOpen }}
+        onPress={() => setIsOpen((current) => !current)}
+        style={styles.dateDropdownButton}
+      >
+        <Text style={styles.dateDropdownButtonText}>
+          {selectedLabel ?? label}
+        </Text>
+        <Text style={styles.dateDropdownChevron}>{isOpen ? '⌃' : '⌄'}</Text>
+      </Pressable>
+      {isOpen && (
+        <ScrollView
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+          style={styles.dateDropdownOptions}
+        >
+          {options.map((option) => (
+            <Pressable
+              key={option.value}
+              accessibilityRole="button"
+              accessibilityState={{ selected: option.value === value }}
+              onPress={() => {
+                onSelect(option.value);
+                setIsOpen(false);
+              }}
+              style={[
+                styles.dateDropdownOption,
+                option.value === value && styles.dateDropdownOptionSelected,
+              ]}
+            >
+              <Text style={styles.dateDropdownOptionText}>{option.label}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+function DistanceRadiusField({
+  value,
+  onChange,
+}: {
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <View style={styles.profileField}>
+      <Text style={styles.profileFieldLabel}>Distance de recherche</Text>
+      <View style={styles.distanceRadiusControl}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Réduire le rayon de recherche"
+          disabled={value <= 1}
+          onPress={() => onChange(Math.max(1, value - 5))}
+          style={[styles.distanceRadiusButton, value <= 1 && styles.disabledActivityButton]}
+        >
+          <Text style={styles.distanceRadiusButtonText}>−</Text>
+        </Pressable>
+        <Text accessibilityLiveRegion="polite" style={styles.distanceRadiusValue}>
+          {`${value} km`}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Augmenter le rayon de recherche"
+          disabled={value >= 500}
+          onPress={() => onChange(Math.min(500, value + 5))}
+          style={[styles.distanceRadiusButton, value >= 500 && styles.disabledActivityButton]}
+        >
+          <Text style={styles.distanceRadiusButtonText}>+</Text>
+        </Pressable>
+      </View>
+      <Text style={styles.profileChoiceHint}>
+        Calcul au centre des villes reconnues (1 à 500 km). Les profils dont la ville n’est pas reconnue ne seront pas affichés.
+      </Text>
+    </View>
   );
 }
 
@@ -4416,6 +4941,27 @@ const styles = StyleSheet.create({
   },
   personPhotoImage: {
     borderRadius: 27,
+  },
+  personPhotoPlaceholder: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#D8C6C1',
+  },
+  personPhotoPlaceholderInitial: {
+    color: '#FFFFFF',
+    fontSize: 74,
+    fontWeight: '800',
+  },
+  personPhotoPlaceholderLabel: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 6,
   },
   photoTopRow: {
     padding: 16,
@@ -5491,6 +6037,101 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     marginTop: -7,
     marginBottom: 11,
+  },
+  birthDateRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+  },
+  dateDropdownColumn: {
+    flex: 1,
+    minWidth: 0,
+  },
+  dateDropdownButton: {
+    minHeight: 43,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 9,
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+    borderRadius: 11,
+    backgroundColor: '#FFFCFB',
+  },
+  dateDropdownButtonText: {
+    color: '#30252C',
+    fontSize: 11,
+  },
+  dateDropdownChevron: {
+    color: '#8D5160',
+    fontSize: 15,
+    fontWeight: '700',
+    marginLeft: 3,
+  },
+  dateDropdownOptions: {
+    maxHeight: 150,
+    marginTop: 4,
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+  },
+  dateDropdownOption: {
+    minHeight: 35,
+    justifyContent: 'center',
+    paddingHorizontal: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F4EEEC',
+  },
+  dateDropdownOptionSelected: {
+    backgroundColor: '#FCECEF',
+  },
+  dateDropdownOptionText: {
+    color: '#4C4146',
+    fontSize: 11,
+  },
+  clearBirthDateButton: {
+    alignSelf: 'flex-start',
+    marginTop: 3,
+    marginBottom: 6,
+  },
+  profileChoiceHint: {
+    color: '#6B5E63',
+    fontSize: 10,
+    lineHeight: 14,
+    marginTop: 5,
+  },
+  distanceRadiusControl: {
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 20,
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+    borderRadius: 12,
+    backgroundColor: '#FFFCFB',
+  },
+  distanceRadiusButton: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 17,
+    backgroundColor: '#FFF0F1',
+  },
+  distanceRadiusButtonText: {
+    color: '#A92C47',
+    fontSize: 21,
+    fontWeight: '700',
+    lineHeight: 24,
+  },
+  distanceRadiusValue: {
+    minWidth: 66,
+    color: '#30252C',
+    fontSize: 14,
+    fontWeight: '800',
+    textAlign: 'center',
   },
   citySuggestions: {
     marginTop: 6,
