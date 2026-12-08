@@ -14,7 +14,11 @@ export type EditableProfile = {
   age: string;
   gender: string;
   sexualOrientation: string;
+  preferredGenders: string;
   preferredOrientations: string;
+  country: string;
+  searchScope: 'radius' | 'country' | 'all';
+  searchCountry: string;
   searchRadiusKm: string;
   city: string;
   bio: string;
@@ -40,6 +44,7 @@ export type SocialProfile = {
   age?: number;
   gender: string;
   sexualOrientation: string;
+  country: string;
   city: string;
   bio: string;
   interests: string[];
@@ -83,13 +88,33 @@ export type ActivityProposal = {
   responded_at: string | null;
 };
 
+export type SocialNotification = {
+  id: string;
+  recipient_id: string;
+  actor_id: string;
+  event_type:
+    | 'like'
+    | 'match'
+    | 'message'
+    | 'activity_proposal'
+    | 'proposal_accepted'
+    | 'proposal_declined';
+  match_id: string | null;
+  created_at: string;
+  read_at: string | null;
+};
+
 type ProfileRow = {
   user_id: string;
   display_name: string;
   age: number | null;
   gender: string;
   sexual_orientation: string;
+  preferred_genders: string[];
   preferred_orientations: string[];
+  country: string;
+  search_scope: 'radius' | 'country' | 'all';
+  search_country: string;
   search_radius_km: number;
   city: string;
   bio: string;
@@ -112,6 +137,7 @@ type DemoProfileRow = {
   age: number;
   gender: string;
   sexual_orientation: string;
+  country: string;
   city: string;
   bio: string;
   occupation: string;
@@ -210,6 +236,7 @@ function mapProfile(row: ProfileRow, photos: ProfilePhoto[] = []): SocialProfile
     age: row.age ?? undefined,
     gender: row.gender,
     sexualOrientation: row.sexual_orientation,
+    country: row.country,
     city: row.city,
     bio: row.bio,
     interests: row.interests,
@@ -232,6 +259,7 @@ function mapDemoProfile(row: DemoProfileRow): SocialProfile {
     age: row.age,
     gender: row.gender,
     sexualOrientation: row.sexual_orientation,
+    country: row.country,
     city: row.city,
     bio: row.bio,
     interests: row.interests,
@@ -306,7 +334,7 @@ export async function loadMyProfile(userId: string): Promise<{
   const { data, error } = await supabase
     .from('profiles')
     .select(
-      'user_id,display_name,age,gender,sexual_orientation,preferred_orientations,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+      'user_id,display_name,age,gender,sexual_orientation,preferred_genders,preferred_orientations,country,search_scope,search_country,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
     )
     .eq('user_id', userId)
     .single();
@@ -353,7 +381,11 @@ export async function loadMyProfile(userId: string): Promise<{
         })?.toString() ?? '',
       gender: profile.gender,
       sexualOrientation: profile.sexual_orientation,
+      preferredGenders: profile.preferred_genders.join(', '),
       preferredOrientations: profile.preferred_orientations.join(', '),
+      country: profile.country,
+      searchScope: profile.search_scope,
+      searchCountry: profile.search_country,
       searchRadiusKm: String(profile.search_radius_km),
       city: profile.city,
       bio: profile.bio,
@@ -400,10 +432,17 @@ export async function saveMyProfile(
       age,
       gender: details.gender,
       sexual_orientation: details.sexualOrientation,
+      preferred_genders: details.preferredGenders
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
       preferred_orientations: details.preferredOrientations
         .split(',')
         .map((item) => item.trim())
         .filter(Boolean),
+      country: details.country.trim(),
+      search_scope: details.searchScope,
+      search_country: details.searchCountry.trim(),
       search_radius_km: searchRadiusKm,
       city: details.city.trim(),
       bio: details.bio.trim(),
@@ -527,7 +566,7 @@ export async function loadDiscoverableProfiles(
     supabase
       .from('profiles')
       .select(
-        'user_id,display_name,age,gender,sexual_orientation,preferred_orientations,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+        'user_id,display_name,age,gender,sexual_orientation,preferred_genders,preferred_orientations,country,search_scope,search_country,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
       )
       .eq('is_discoverable', true)
       .neq('user_id', currentUserId)
@@ -535,7 +574,7 @@ export async function loadDiscoverableProfiles(
     supabase
       .from('demo_profiles')
       .select(
-        'id,display_name,age,gender,sexual_orientation,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,photo_urls',
+        'id,display_name,age,gender,sexual_orientation,country,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,photo_urls',
       )
       .eq('is_demo', true)
       .order('created_at', { ascending: false }),
@@ -686,6 +725,56 @@ export async function sendLike(
   };
 }
 
+export async function removeLike(targetUserId: string): Promise<void> {
+  const { error } = await getSupabaseClient().rpc('remove_like', {
+    target_user: targetUserId,
+  });
+  throwIfError(error);
+}
+
+export async function loadNotifications(userId: string): Promise<SocialNotification[]> {
+  const { data, error } = await getSupabaseClient()
+    .from('notifications')
+    .select('id,recipient_id,actor_id,event_type,match_id,created_at,read_at')
+    .eq('recipient_id', userId)
+    .order('created_at', { ascending: false });
+  throwIfError(error);
+  return (data ?? []) as SocialNotification[];
+}
+
+export async function markNotificationsRead(
+  userId: string,
+  eventTypes?: SocialNotification['event_type'][],
+  matchId?: string,
+): Promise<void> {
+  let query = getSupabaseClient()
+    .from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('recipient_id', userId)
+    .is('read_at', null);
+  if (eventTypes) {
+    query = query.in('event_type', eventTypes);
+  }
+  if (matchId) {
+    query = query.eq('match_id', matchId);
+  }
+  const { error } = await query;
+  throwIfError(error);
+}
+
+export async function markMessagesRead(
+  matchId: string,
+  currentUserId: string,
+): Promise<void> {
+  const { error } = await getSupabaseClient()
+    .from('messages')
+    .update({ read_at: new Date().toISOString() })
+    .eq('match_id', matchId)
+    .neq('sender_id', currentUserId)
+    .is('read_at', null);
+  throwIfError(error);
+}
+
 export async function loadLikedProfileIds(userId: string): Promise<{
   outgoingIds: string[];
   incomingCount: number;
@@ -753,7 +842,7 @@ export async function loadLikedProfileIds(userId: string): Promise<{
   const { data: profiles, error: profileError } = await supabase
     .from('profiles')
     .select(
-      'user_id,display_name,age,gender,sexual_orientation,preferred_orientations,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+      'user_id,display_name,age,gender,sexual_orientation,preferred_genders,preferred_orientations,country,search_scope,search_country,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
     )
     .in('user_id', incomingIds);
   throwIfError(profileError);
@@ -787,7 +876,7 @@ export async function loadMatches(userId: string): Promise<MatchSummary[]> {
   const { data: profiles, error: profileError } = await getSupabaseClient()
     .from('profiles')
     .select(
-      'user_id,display_name,age,gender,sexual_orientation,preferred_orientations,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
+      'user_id,display_name,age,gender,sexual_orientation,preferred_genders,preferred_orientations,country,search_scope,search_country,search_radius_km,city,bio,occupation,education,height,languages,interests,lifestyle,looking_for,proposed_activities,is_discoverable,likes_used,last_like_at',
     )
     .in('user_id', otherIds);
   throwIfError(profileError);

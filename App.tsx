@@ -32,9 +32,13 @@ import {
   loadMatches,
   loadMessages,
   loadMyProfile,
+  loadNotifications,
   getEditableProfileAge,
   getAgeFromBirthDate,
+  markMessagesRead,
+  markNotificationsRead,
   proposeMatchActivities,
+  removeLike,
   respondToActivityProposal,
   reorderProfilePhotos,
   saveMyProfile,
@@ -48,11 +52,12 @@ import {
   type ChatMessage,
   type EditableProfile,
   type MatchSummary,
+  type SocialNotification,
   type ProfilePhoto,
   type SocialProfile,
 } from './supabase/social';
 
-type Tab = 'discover' | 'likes' | 'chats' | 'profile' | 'plus';
+type Tab = 'discover' | 'likes' | 'chats' | 'notifications' | 'profile' | 'plus';
 type InfoPage = 'settings' | 'help' | 'terms' | 'privacy';
 type Person = {
   id: string;
@@ -60,6 +65,7 @@ type Person = {
   age?: number;
   gender: string;
   sexualOrientation: string;
+  country: string;
   city: string;
   distance: string;
   distanceKm: number;
@@ -103,6 +109,7 @@ const people: Person[] = [
     age: 27,
     gender: 'Femme',
     sexualOrientation: 'Hétérosexuel(le)',
+    country: 'France',
     city: 'Paris',
     distance: 'À 3 km',
     distanceKm: 3,
@@ -128,6 +135,7 @@ const people: Person[] = [
     age: 29,
     gender: 'Femme',
     sexualOrientation: 'Bisexuel(le)',
+    country: 'France',
     city: 'Lyon',
     distance: 'À 8 km',
     distanceKm: 8,
@@ -152,6 +160,7 @@ const people: Person[] = [
     age: 26,
     gender: 'Femme',
     sexualOrientation: 'Hétérosexuel(le)',
+    country: 'France',
     city: 'Paris',
     distance: 'À 5 km',
     distanceKm: 5,
@@ -186,6 +195,30 @@ const activityCatalog: ActivityOption[] = [
   { activity: 'Marché local', days: ['Samedi', 'Dimanche'], times: ['09:00', '11:00'] },
   { activity: 'Visite de musée', days: ['Mercredi', 'Dimanche'], times: ['14:00', '16:00'] },
   { activity: 'Dîner convivial', days: ['Vendredi', 'Samedi'], times: ['19:00', '20:00'] },
+];
+const activityDays = [
+  'Lundi',
+  'Mardi',
+  'Mercredi',
+  'Jeudi',
+  'Vendredi',
+  'Samedi',
+  'Dimanche',
+];
+const activityTimes = [
+  '09:00',
+  '10:00',
+  '11:00',
+  '12:00',
+  '13:00',
+  '14:00',
+  '15:00',
+  '16:00',
+  '17:00',
+  '18:00',
+  '19:00',
+  '20:00',
+  '21:00',
 ];
 
 const profileChoices = {
@@ -337,6 +370,7 @@ const myProfile: Person = {
   name: 'Ton prénom',
   gender: '',
   sexualOrientation: '',
+  country: '',
   city: 'Ta ville à ajouter',
   distance: '',
   distanceKm: 0,
@@ -360,7 +394,11 @@ const emptyEditableProfile: EditableProfile = {
   age: '',
   gender: '',
   sexualOrientation: '',
+  preferredGenders: '',
   preferredOrientations: '',
+  country: '',
+  searchScope: 'radius',
+  searchCountry: '',
   searchRadiusKm: '50',
   city: '',
   bio: '',
@@ -448,6 +486,7 @@ function toPerson(profile: SocialProfile): Person {
     age: profile.age,
     gender: profile.gender,
     sexualOrientation: profile.sexualOrientation,
+    country: profile.country,
     city: profile.city,
     distance: '',
     distanceKm: 0,
@@ -470,6 +509,7 @@ const tabItems: { id: Tab; icon: string; label: string }[] = [
   { id: 'discover', icon: '⌕', label: 'Découvrir' },
   { id: 'likes', icon: '♡', label: 'Likes' },
   { id: 'chats', icon: '▤', label: 'Messages' },
+  { id: 'notifications', icon: '♧', label: 'Alertes' },
   { id: 'profile', icon: '◉', label: 'Profil' },
 ];
 
@@ -516,12 +556,14 @@ function BolingoApp() {
   const [accountLoadError, setAccountLoadError] = useState('');
   const [accountLoadAttempt, setAccountLoadAttempt] = useState(0);
   const [liveMatches, setLiveMatches] = useState<MatchSummary[]>([]);
+  const [notifications, setNotifications] = useState<SocialNotification[]>([]);
   const [incomingLikesCount, setIncomingLikesCount] = useState(0);
   const [incomingLikers, setIncomingLikers] = useState<SocialProfile[]>([]);
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
   const [profileReturnToMatchId, setProfileReturnToMatchId] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
+  const [discoveryQuery, setDiscoveryQuery] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [likedProfileIds, setLikedProfileIds] = useState<string[]>([]);
   const [seenProfileIds, setSeenProfileIds] = useState<string[]>([]);
@@ -553,14 +595,31 @@ function BolingoApp() {
     profileDetails.preferredOrientations,
     [],
   );
+  const selectedGenders = parseProfileList(profileDetails.preferredGenders, []);
   const searchRadiusKm = Number(profileDetails.searchRadiusKm) || 50;
   const hasSearchCityCoordinates = Boolean(getCityCoordinates(profileDetails.city));
   const discoveryProfiles = availableProfiles.filter((profile) => {
+    if (selectedGenders.length > 0 && !selectedGenders.includes(profile.gender)) {
+      return false;
+    }
+
     if (
       selectedOrientations.length > 0 &&
       !selectedOrientations.includes(profile.sexualOrientation)
     ) {
       return false;
+    }
+
+    if (profileDetails.searchScope === 'all') {
+      return true;
+    }
+
+    if (profileDetails.searchScope === 'country') {
+      const country = profileDetails.searchCountry.trim() || profileDetails.country;
+      return Boolean(
+        country &&
+          normalizeCityName(profile.country) === normalizeCityName(country),
+      );
     }
 
     if (!isRealAccount) {
@@ -573,6 +632,20 @@ function BolingoApp() {
 
     const distance = getDistanceBetweenCities(profileDetails.city, profile.city);
     return distance !== undefined && distance <= searchRadiusKm;
+  });
+  const filteredDiscoveryProfiles = discoveryProfiles.filter((profile) => {
+    const query = discoveryQuery.trim().toLocaleLowerCase('fr');
+    if (!query) {
+      return true;
+    }
+    return [
+      profile.name,
+      profile.city,
+      profile.country,
+      profile.bio,
+      profile.occupation,
+      ...profile.interests,
+    ].some((value) => value.toLocaleLowerCase('fr').includes(query));
   });
 
   useEffect(() => {
@@ -633,8 +706,9 @@ function BolingoApp() {
       loadDiscoverableProfiles(authUserId),
       loadLikedProfileIds(authUserId),
       loadMatches(authUserId),
+      loadNotifications(authUserId),
     ])
-      .then(([account, profiles, likes, matches]) => {
+        .then(([account, profiles, likes, matches, accountNotifications]) => {
         if (!active) {
           return;
         }
@@ -651,6 +725,7 @@ function BolingoApp() {
         setIncomingLikesCount(likes.incomingCount);
         setIncomingLikers(likes.incomingProfiles);
         setLiveMatches(matches);
+        setNotifications(accountNotifications);
         setCurrentProfileId(
           profiles.find((profile) => !likes.outgoingIds.includes(profile.id))?.id ?? null,
         );
@@ -868,8 +943,6 @@ function BolingoApp() {
           loadMatches(authUserId)
             .then((matches) => {
               setLiveMatches(matches);
-              setNotice('Tu as un nouveau match !');
-              setTimeout(() => setNotice(''), 4000);
             })
             .catch((error: unknown) => {
               setNotice(
@@ -884,6 +957,140 @@ function BolingoApp() {
       void getSupabaseClient().removeChannel(channel);
     };
   }, [isRealAccount, authUserId]);
+
+  useEffect(() => {
+    if (!isRealAccount || !authUserId) {
+      return;
+    }
+
+    const channel = getSupabaseClient()
+      .channel(`account-notifications-${authUserId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: `recipient_id=eq.${authUserId}`,
+        },
+        (payload) => {
+          const incoming = payload.new as SocialNotification;
+          loadNotifications(authUserId)
+            .then((items) => {
+              setNotifications(items);
+              const actor =
+                liveMatches.find((match) => match.person.id === incoming.actor_id)
+                  ?.person.name ??
+                liveProfiles.find((profile) => profile.id === incoming.actor_id)?.name ??
+                'Quelqu’un';
+              const noticeText =
+                incoming.event_type === 'like'
+                  ? `${actor} a aimé ton profil.`
+                  : incoming.event_type === 'match'
+                    ? `Tu as un nouveau match avec ${actor} !`
+                    : incoming.event_type === 'message'
+                      ? `Nouveau message de ${actor}.`
+                      : incoming.event_type === 'activity_proposal'
+                        ? `${actor} t’a envoyé une proposition d’activité.`
+                        : incoming.event_type === 'proposal_accepted'
+                          ? `${actor} a accepté ta proposition d’activité.`
+                          : `${actor} a décliné ta proposition d’activité.`;
+              if (incoming.match_id && activeMatchId === incoming.match_id) {
+                if (incoming.event_type === 'message') {
+                  void markMessagesRead(incoming.match_id, authUserId).catch(
+                    (error: unknown) => {
+                      setNotice(
+                        error instanceof Error
+                          ? `Impossible de marquer le message comme lu : ${error.message}`
+                          : 'Impossible de marquer le message comme lu.',
+                      );
+                    },
+                  );
+                }
+                void markNotificationsRead(authUserId, undefined, incoming.match_id)
+                  .then(() =>
+                    setNotifications((current) =>
+                      current.map((item) =>
+                        item.match_id === incoming.match_id
+                          ? { ...item, read_at: new Date().toISOString() }
+                          : item,
+                      ),
+                    ),
+                  )
+                  .catch((error: unknown) => {
+                    setNotice(
+                      error instanceof Error
+                        ? `Impossible de marquer la notification comme lue : ${error.message}`
+                        : 'Impossible de marquer la notification comme lue.',
+                    );
+                  });
+              } else {
+                setNotice(noticeText);
+                setTimeout(() => setNotice(''), 5000);
+              }
+            })
+            .catch((error: unknown) => {
+              setNotice(
+                error instanceof Error
+                  ? `Impossible de charger les notifications : ${error.message}`
+                  : 'Impossible de charger les notifications.',
+              );
+            });
+
+          if (incoming.event_type === 'like') {
+            loadLikedProfileIds(authUserId)
+              .then((likes) => {
+                setLikedProfileIds(likes.outgoingIds);
+                setIncomingLikesCount(likes.incomingCount);
+                setIncomingLikers(likes.incomingProfiles);
+              })
+              .catch((error: unknown) => {
+                setNotice(
+                  error instanceof Error
+                    ? `Impossible d’actualiser les likes : ${error.message}`
+                    : 'Impossible d’actualiser les likes.',
+                );
+              });
+          }
+          if (incoming.event_type === 'match') {
+            loadMatches(authUserId)
+              .then(setLiveMatches)
+              .catch((error: unknown) => {
+                setNotice(
+                  error instanceof Error
+                    ? `Impossible d’actualiser les matchs : ${error.message}`
+                    : 'Impossible d’actualiser les matchs.',
+                );
+              });
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'notifications',
+          filter: `recipient_id=eq.${authUserId}`,
+        },
+        () => {
+          loadNotifications(authUserId)
+            .then(setNotifications)
+            .catch((error: unknown) => {
+              setNotice(
+                error instanceof Error
+                    ? `Impossible d’actualiser les notifications : ${error.message}`
+                    : 'Impossible d’actualiser les notifications.',
+              );
+            });
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void getSupabaseClient().removeChannel(channel);
+    };
+  }, [isRealAccount, authUserId, activeMatchId, liveMatches, liveProfiles]);
 
   useEffect(() => {
     if (
@@ -943,12 +1150,17 @@ function BolingoApp() {
       setTimeout(() => setNotice(''), 4000);
     }
   };
+  const availableDiscoveryProfiles = filteredDiscoveryProfiles.filter(
+    (profile) =>
+      !blockedProfileIds.includes(profile.id) &&
+      !likedProfileIds.includes(profile.id),
+  );
   const person =
-    discoveryProfiles.find(
+    availableDiscoveryProfiles.find(
       (profile) =>
-        profile.id === currentProfileId && !blockedProfileIds.includes(profile.id),
+        profile.id === currentProfileId,
     ) ??
-    discoveryProfiles.find((profile) => !blockedProfileIds.includes(profile.id)) ??
+    availableDiscoveryProfiles[0] ??
     null;
   const enteredAge = getEditableProfileAge(profileDetails);
   const validAge = enteredAge !== undefined && enteredAge >= 18 && enteredAge <= 120;
@@ -959,6 +1171,7 @@ function BolingoApp() {
     age: validAge ? enteredAge : undefined,
     gender: profileDetails.gender,
     sexualOrientation: profileDetails.sexualOrientation,
+    country: profileDetails.country.trim(),
     city: profileDetails.city.trim() || myProfile.city,
     image: profilePhotos[0],
     images: profilePhotos,
@@ -989,6 +1202,19 @@ function BolingoApp() {
     lastLikeAt === null
       ? 0
       : Math.max(0, lastLikeAt + likesWindowMs - clockNow);
+  const sentLikeProfiles = availableProfiles
+    .filter(
+      (profile) =>
+        likedProfileIds.includes(profile.id) &&
+        !liveMatches.some((match) => match.person.id === profile.id),
+    );
+  const unreadNotifications = notifications.filter((item) => !item.read_at);
+  const unreadLikes = unreadNotifications.filter(
+    (item) => item.event_type === 'like',
+  ).length;
+  const unreadChats = unreadNotifications.filter(
+    (item) => item.event_type !== 'like',
+  ).length;
 
   useEffect(() => {
     if (lastLikeAt === null) {
@@ -1009,10 +1235,8 @@ function BolingoApp() {
         ? [...likedProfileIds, person.id]
         : likedProfileIds;
     const nextSeenIds = [...seenProfileIds, person.id];
-    const unseenProfiles = discoveryProfiles.filter(
+    const unseenProfiles = availableDiscoveryProfiles.filter(
       (profile) =>
-        !blockedProfileIds.includes(profile.id) &&
-        !nextLikedIds.includes(profile.id) &&
         !nextSeenIds.includes(profile.id),
     );
     const nearestInRadius = unseenProfiles[0];
@@ -1026,7 +1250,7 @@ function BolingoApp() {
       setCurrentProfileId(nearestInRadius.id);
       setNotice(feedback);
     } else {
-      const profilesNotLiked = discoveryProfiles.filter(
+      const profilesNotLiked = filteredDiscoveryProfiles.filter(
         (profile) =>
           !blockedProfileIds.includes(profile.id) &&
           !nextLikedIds.includes(profile.id),
@@ -1167,12 +1391,51 @@ function BolingoApp() {
     setTimeout(() => setNotice(''), 4000);
   };
 
+  const markAccountNotificationsRead = async (
+    eventTypes?: SocialNotification['event_type'][],
+    matchId?: string,
+  ) => {
+    if (!isRealAccount || !authUserId) {
+      return;
+    }
+
+    try {
+      await markNotificationsRead(authUserId, eventTypes, matchId);
+      const readAt = new Date().toISOString();
+      setNotifications((current) =>
+        current.map((item) =>
+          !item.read_at &&
+          (!eventTypes || eventTypes.includes(item.event_type)) &&
+          (!matchId || item.match_id === matchId)
+            ? { ...item, read_at: readAt }
+            : item,
+        ),
+      );
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `Impossible de marquer les notifications comme lues : ${error.message}`
+          : 'Impossible de marquer les notifications comme lues.',
+      );
+    }
+  };
+
   const openLiveMatch = (matchId: string) => {
     setSelectedPerson(null);
     setProfileReturnToMatchId(null);
     setMatchJourney(null);
     setActiveMatchId(matchId);
     setChatDraft('');
+    if (authUserId && isRealAccount) {
+      void markMessagesRead(matchId, authUserId).catch((error: unknown) => {
+        setNotice(
+          error instanceof Error
+            ? `Impossible de marquer les messages comme lus : ${error.message}`
+            : 'Impossible de marquer les messages comme lus.',
+        );
+      });
+      void markAccountNotificationsRead(undefined, matchId);
+    }
   };
 
   const startLiveMatchFlow = (match: MatchSummary) => {
@@ -1234,6 +1497,28 @@ function BolingoApp() {
         error instanceof Error ? error.message : 'Impossible d’envoyer le message.',
       );
     }
+  };
+
+  const removeSentLike = async (target: Person) => {
+    try {
+      if (isRealAccount) {
+        await removeLike(target.id);
+      }
+      setLikedProfileIds((current) =>
+        current.filter((profileId) => profileId !== target.id),
+      );
+      setSeenProfileIds((current) =>
+        current.filter((profileId) => profileId !== target.id),
+      );
+      setCurrentProfileId(target.id);
+      setActiveTab('discover');
+      setNotice(`Like retiré. Tu peux retrouver ${target.name} dans Découvrir.`);
+    } catch (error) {
+      setNotice(
+        error instanceof Error ? error.message : 'Impossible de retirer ce like.',
+      );
+    }
+    setTimeout(() => setNotice(''), 4000);
   };
 
   const sendLike = async (
@@ -1329,7 +1614,18 @@ function BolingoApp() {
       return;
     }
 
-    setMyActivities([...myActivities, activity]);
+    setMyActivities([
+      ...myActivities,
+      { activity: activity.activity, days: [], times: [] },
+    ]);
+  };
+
+  const updateMyActivity = (updatedActivity: ActivityOption) => {
+    setMyActivities((current) =>
+      current.map((activity) =>
+        activity.activity === updatedActivity.activity ? updatedActivity : activity,
+      ),
+    );
   };
 
   const removeMyActivity = (activityName: string) => {
@@ -1361,6 +1657,7 @@ function BolingoApp() {
     setMyActivities(myProfile.proposedActivities);
     setLiveProfiles([]);
     setLiveMatches([]);
+    setNotifications([]);
     setIncomingLikesCount(0);
     setIncomingLikers([]);
     setIsDiscoverable(false);
@@ -1368,6 +1665,7 @@ function BolingoApp() {
     setActiveMatchId(null);
     setChatMessages([]);
     setChatDraft('');
+    setDiscoveryQuery('');
     setLikedProfileIds([]);
     setSeenProfileIds([]);
     setBlockedProfileIds([]);
@@ -1754,21 +2052,63 @@ function BolingoApp() {
               }}
             />
           ) : null
+        ) : activeTab === 'notifications' ? (
+          <NotificationsScreen
+            notifications={notifications}
+            actorName={(actorId) =>
+              liveMatches.find((match) => match.person.id === actorId)?.person.name ??
+              liveProfiles.find((profile) => profile.id === actorId)?.name ??
+              people.find((profile) => profile.id === actorId)?.name ??
+              'Quelqu’un'
+            }
+            onOpen={(notification) => {
+              if (notification.event_type === 'like') {
+                setActiveTab('likes');
+                return;
+              }
+              const match = liveMatches.find(
+                (item) => item.id === notification.match_id,
+              );
+              if (match) {
+                startLiveMatchFlow(match);
+              } else {
+                setActiveTab('chats');
+              }
+            }}
+          />
         ) : activeTab === 'discover' ? (
           person ? (
             <ScrollView
               contentContainerStyle={styles.discoverContent}
               showsVerticalScrollIndicator={false}
             >
+              <TextInput
+                accessibilityLabel={translateText(
+                  'Rechercher dans les profils',
+                  language,
+                )}
+                placeholder="Rechercher un prénom, une ville, un métier…"
+                placeholderTextColor="#8B7B82"
+                value={discoveryQuery}
+                onChangeText={setDiscoveryQuery}
+                style={styles.discoverySearchInput}
+                returnKeyType="search"
+              />
               <View style={styles.intro}>
                 <Text style={styles.eyebrow}>LA RENCONTRE, TOUT SIMPLEMENT</Text>
                 <Text style={styles.pageTitle}>Fais de belles rencontres.</Text>
                 <Text style={styles.discoveryRadius}>
-                  {isRealAccount
-                    ? `Rayon : ${searchRadiusKm} km · centre de ${profileDetails.city || 'ta ville'}`
-                    : `Profils dans un rayon de ${searchRadiusKm} km`}
+                  {profileDetails.searchScope === 'all'
+                    ? 'Profils de tous les pays'
+                    : profileDetails.searchScope === 'country'
+                      ? `Pays : ${profileDetails.searchCountry || profileDetails.country || 'à choisir'}`
+                      : isRealAccount
+                        ? `Rayon : ${searchRadiusKm} km · centre de ${profileDetails.city || 'ta ville'}`
+                        : `Profils dans un rayon de ${searchRadiusKm} km`}
                 </Text>
-                {isRealAccount && !hasSearchCityCoordinates && (
+                {profileDetails.searchScope === 'radius' &&
+                  isRealAccount &&
+                  !hasSearchCityCoordinates && (
                   <Text style={styles.safetyHint}>
                     Choisis une ville suggérée pour activer le calcul du rayon par ville.
                   </Text>
@@ -1888,14 +2228,32 @@ function BolingoApp() {
               </Text>
             </ScrollView>
           ) : (
-            <NoProfilesScreen
-              isDemo={!isRealAccount}
-              filterHint={
-                availableProfiles.length > 0 && discoveryProfiles.length === 0
-                  ? 'Aucun profil ne correspond à ton rayon ou à tes orientations sélectionnées. Modifie tes filtres dans Mon profil.'
-                  : undefined
-              }
-            />
+            <View style={styles.discoverEmptyState}>
+              {availableProfiles.length > 0 && (
+                <TextInput
+                  accessibilityLabel={translateText(
+                    'Rechercher dans les profils',
+                    language,
+                  )}
+                  placeholder="Rechercher un prénom, une ville, un métier…"
+                  placeholderTextColor="#8B7B82"
+                  value={discoveryQuery}
+                  onChangeText={setDiscoveryQuery}
+                  style={[styles.discoverySearchInput, styles.emptyDiscoverySearch]}
+                  returnKeyType="search"
+                />
+              )}
+              <NoProfilesScreen
+                isDemo={!isRealAccount}
+                filterHint={
+                  availableProfiles.length > 0 && filteredDiscoveryProfiles.length === 0
+                    ? discoveryQuery.trim()
+                      ? 'Aucun profil ne correspond à ta recherche. Essaie un autre terme ou modifie les filtres dans Mon profil.'
+                      : 'Aucun profil ne correspond à tes filtres de genre, pays ou distance. Modifie-les dans Mon profil.'
+                    : undefined
+                }
+              />
+            </View>
           )
         ) : null}
 
@@ -1905,7 +2263,9 @@ function BolingoApp() {
               onPremiumPress={openPremium}
               incomingCount={incomingLikesCount}
               incomingProfiles={incomingLikers.map(toPerson)}
+              sentProfiles={sentLikeProfiles}
               isPremium={isPremium}
+              onRemoveLike={(profile) => void removeSentLike(profile)}
               onOpenProfile={(profile) => setSelectedPerson(profile)}
             />
           ) : (
@@ -1913,8 +2273,10 @@ function BolingoApp() {
               onPremiumPress={openPremium}
               incomingCount={12}
               incomingProfiles={[]}
+              sentProfiles={sentLikeProfiles}
               isPremium={false}
               isDemo
+              onRemoveLike={(profile) => void removeSentLike(profile)}
               onOpenProfile={(profile) => setSelectedPerson(profile)}
             />
           )
@@ -1936,6 +2298,9 @@ function BolingoApp() {
             profileDetails={profileDetails}
             profileCompletion={profileCompletion}
             onProfileFieldChange={updateProfileField}
+            onSearchScopeChange={(scope) =>
+              updateProfileField('searchScope', scope)
+            }
             onSearchRadiusChange={(radius) =>
               updateProfileField('searchRadiusKm', String(radius))
             }
@@ -1951,6 +2316,7 @@ function BolingoApp() {
             activities={myActivities}
             isPremium={isPremium}
             onAddActivity={addMyActivity}
+            onUpdateActivity={updateMyActivity}
             onRemoveActivity={removeMyActivity}
           />
         )}
@@ -1991,20 +2357,46 @@ function BolingoApp() {
                   setNotice('');
                   setActiveMatchId(null);
                   setActiveTab(item.id);
+                  if (item.id === 'likes') {
+                    void markAccountNotificationsRead(['like']);
+                  } else if (item.id === 'chats') {
+                    void markAccountNotificationsRead(['match']);
+                  } else if (item.id === 'notifications') {
+                    void markAccountNotificationsRead();
+                  }
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={translateText(item.label, language)}
                 accessibilityState={{ selected: activeTab === item.id }}
                 style={styles.tabItem}
               >
-                <Text
-                  style={[
-                    styles.tabIcon,
-                    activeTab === item.id && styles.activeTabIcon,
-                  ]}
-                >
-                  {item.icon}
-                </Text>
+                <View style={styles.tabIconContainer}>
+                  <Text
+                    style={[
+                      styles.tabIcon,
+                      activeTab === item.id && styles.activeTabIcon,
+                    ]}
+                  >
+                    {item.icon}
+                  </Text>
+                  {(item.id === 'likes' ? unreadLikes : item.id === 'chats' ? unreadChats : item.id === 'notifications' ? unreadNotifications.length : 0) > 0 && (
+                    <View style={styles.tabBadge}>
+                      <Text style={styles.tabBadgeText}>
+                        {(item.id === 'likes'
+                          ? unreadLikes
+                          : item.id === 'chats'
+                            ? unreadChats
+                            : unreadNotifications.length) > 99
+                          ? '99+'
+                          : item.id === 'likes'
+                            ? unreadLikes
+                            : item.id === 'chats'
+                              ? unreadChats
+                              : unreadNotifications.length}
+                      </Text>
+                    </View>
+                  )}
+                </View>
                 <Text
                   style={[
                     styles.tabLabel,
@@ -2696,6 +3088,7 @@ function FullProfileScreen({
       <View style={styles.detailSection}>
         <Text style={styles.detailHeading}>Quelques détails</Text>
         <DetailRow label="Genre" value={person.gender} />
+        <DetailRow label="Pays" value={person.country} />
         <DetailRow label="Orientation sexuelle" value={person.sexualOrientation} />
         <DetailRow label="Métier" value={person.occupation} />
         <DetailRow label="Études" value={person.education} />
@@ -3197,10 +3590,90 @@ function NoProfilesScreen({
       </Text>
       {isDemo && (
         <Text style={styles.demoNote}>
-          Les profils aimés ne reviennent pas dans cette maquette.
+          Retire un like depuis l’onglet Likes pour retrouver ce profil.
         </Text>
       )}
     </View>
+  );
+}
+
+function NotificationsScreen({
+  notifications,
+  actorName,
+  onOpen,
+}: {
+  notifications: SocialNotification[];
+  actorName: (actorId: string) => string;
+  onOpen: (notification: SocialNotification) => void;
+}) {
+  const notificationText = (notification: SocialNotification) => {
+    const name = actorName(notification.actor_id);
+    switch (notification.event_type) {
+      case 'like':
+        return { icon: '♡', text: `${name} a aimé ton profil.` };
+      case 'match':
+        return { icon: '✦', text: `Tu as un nouveau match avec ${name} !` };
+      case 'message':
+        return { icon: '▤', text: `Nouveau message de ${name}.` };
+      case 'activity_proposal':
+        return { icon: '◷', text: `${name} t’a envoyé une proposition d’activité.` };
+      case 'proposal_accepted':
+        return { icon: '✓', text: `${name} a accepté ta proposition d’activité.` };
+      case 'proposal_declined':
+        return { icon: '×', text: `${name} a décliné ta proposition d’activité.` };
+    }
+  };
+
+  return (
+    <ScrollView contentContainerStyle={styles.secondaryContent}>
+      <ScreenHeading
+        eyebrow="TES ACTUALITÉS"
+        title="Notifications"
+        subtitle="Likes, nouveaux matchs, messages et propositions."
+      />
+      {notifications.length > 0 ? (
+        <View style={styles.notificationList}>
+          {notifications.map((notification) => {
+            const content = notificationText(notification);
+            return (
+              <Pressable
+                key={notification.id}
+                accessibilityRole="button"
+                style={[
+                  styles.notificationItem,
+                  !notification.read_at && styles.unreadNotificationItem,
+                ]}
+                onPress={() => onOpen(notification)}
+              >
+                <View style={styles.notificationIcon}>
+                  <Text style={styles.notificationIconText}>{content.icon}</Text>
+                </View>
+                <View style={styles.notificationBody}>
+                  <Text style={styles.notificationText}>{content.text}</Text>
+                  <Text style={styles.notificationDate}>
+                    {new Date(notification.created_at).toLocaleString('fr-FR', {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}
+                  </Text>
+                </View>
+                {!notification.read_at && <View style={styles.notificationUnreadDot} />}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : (
+        <View style={styles.emptyState}>
+          <View style={styles.emptyIcon}>
+            <Text style={styles.emptyIconText}>♧</Text>
+          </View>
+          <Text style={styles.emptyTitle}>Aucune notification</Text>
+          <Text style={styles.emptyDescription}>
+            Tes nouveaux likes, matchs et messages apparaîtront ici.
+          </Text>
+        </View>
+      )}
+    </ScrollView>
   );
 }
 
@@ -3208,15 +3681,19 @@ function LikesScreen({
   onPremiumPress,
   incomingCount,
   incomingProfiles,
+  sentProfiles,
   isPremium,
   isDemo = false,
+  onRemoveLike,
   onOpenProfile,
 }: {
   onPremiumPress: () => void;
   incomingCount: number;
   incomingProfiles: Person[];
+  sentProfiles: Person[];
   isPremium: boolean;
   isDemo?: boolean;
+  onRemoveLike: (profile: Person) => void;
   onOpenProfile: (profile: Person) => void;
 }) {
   return (
@@ -3288,6 +3765,46 @@ function LikesScreen({
           </Pressable>
         )}
         {isDemo && <Text style={styles.demoNote}>Aucun like réel en mode démonstration.</Text>}
+      </View>
+      <View style={styles.sentLikesCard}>
+        <Text style={styles.detailHeading}>Likes envoyés</Text>
+        {sentProfiles.length > 0 ? (
+          sentProfiles.map((profile) => (
+            <View key={profile.id} style={styles.sentLikeRow}>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.sentLikeProfile}
+                onPress={() => onOpenProfile(profile)}
+              >
+                {profile.image ? (
+                  <Image source={{ uri: profile.image }} style={styles.matchAvatar} />
+                ) : (
+                  <View style={styles.matchAvatarFallback}>
+                    <Text style={styles.matchAvatarInitial}>
+                      {profile.name.slice(0, 1)}
+                    </Text>
+                  </View>
+                )}
+                <View style={styles.matchTextBlock}>
+                  <Text style={styles.matchName}>{profile.name}</Text>
+                  <Text style={styles.matchPreview}>{profile.city}</Text>
+                </View>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Retirer le like envoyé à ${profile.name}`}
+                style={styles.removeSentLikeButton}
+                onPress={() => onRemoveLike(profile)}
+              >
+                <Text style={styles.removeSentLikeText}>Retirer</Text>
+              </Pressable>
+            </View>
+          ))
+        ) : (
+          <Text style={styles.likesDescription}>
+            Tes profils aimés apparaîtront ici. Retire un like pour pouvoir aimer à nouveau un profil.
+          </Text>
+        )}
       </View>
     </ScrollView>
   );
@@ -3599,6 +4116,7 @@ function ProfileScreen({
   profileDetails,
   profileCompletion,
   onProfileFieldChange,
+  onSearchScopeChange,
   onSearchRadiusChange,
   photos,
   isRealAccount,
@@ -3612,6 +4130,7 @@ function ProfileScreen({
   activities,
   isPremium,
   onAddActivity,
+  onUpdateActivity,
   onRemoveActivity,
 }: {
   onPremiumPress: () => void;
@@ -3619,6 +4138,7 @@ function ProfileScreen({
   profileDetails: EditableProfile;
   profileCompletion: number;
   onProfileFieldChange: (field: keyof EditableProfile, value: string) => void;
+  onSearchScopeChange: (scope: EditableProfile['searchScope']) => void;
   onSearchRadiusChange: (radius: number) => void;
   photos: string[];
   isRealAccount: boolean;
@@ -3632,6 +4152,7 @@ function ProfileScreen({
   activities: ActivityOption[];
   isPremium: boolean;
   onAddActivity: (activity: ActivityOption) => void;
+  onUpdateActivity: (activity: ActivityOption) => void;
   onRemoveActivity: (activityName: string) => void;
 }) {
   return (
@@ -3729,6 +4250,15 @@ function ProfileScreen({
           }
         />
         <ProfileChoiceField
+          label="Genre des profils que je souhaite rencontrer"
+          options={genderOptions}
+          selectedValues={parseProfileList(profileDetails.preferredGenders, [])}
+          multiple
+          onChangeSelection={(values) =>
+            onProfileFieldChange('preferredGenders', values.join(', '))
+          }
+        />
+        <ProfileChoiceField
           label="Orientations des profils à afficher"
           options={orientationOptions}
           selectedValues={parseProfileList(profileDetails.preferredOrientations, [])}
@@ -3737,10 +4267,56 @@ function ProfileScreen({
             onProfileFieldChange('preferredOrientations', values.join(', '))
           }
         />
-        <DistanceRadiusField
-          value={Number(profileDetails.searchRadiusKm) || 50}
-          onChange={onSearchRadiusChange}
+        <ProfileField
+          label="Pays de résidence"
+          value={profileDetails.country}
+          placeholder="Ex. Maroc, France, Belgique"
+          onChangeText={(value) => onProfileFieldChange('country', value)}
         />
+        <View style={styles.profileField}>
+          <Text style={styles.profileFieldLabel}>Zone de recherche</Text>
+          <View style={styles.searchScopeOptions}>
+            {([
+              ['radius', 'Distance'],
+              ['country', 'Un pays'],
+              ['all', 'Tous les pays'],
+            ] as const).map(([scope, label]) => (
+              <Pressable
+                key={scope}
+                accessibilityRole="button"
+                accessibilityState={{ selected: profileDetails.searchScope === scope }}
+                style={[
+                  styles.searchScopeOption,
+                  profileDetails.searchScope === scope && styles.searchScopeOptionSelected,
+                ]}
+                onPress={() => onSearchScopeChange(scope)}
+              >
+                <Text
+                  style={[
+                    styles.searchScopeOptionText,
+                    profileDetails.searchScope === scope &&
+                      styles.searchScopeOptionTextSelected,
+                  ]}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+        {profileDetails.searchScope === 'radius' ? (
+          <DistanceRadiusField
+            value={Number(profileDetails.searchRadiusKm) || 50}
+            onChange={onSearchRadiusChange}
+          />
+        ) : profileDetails.searchScope === 'country' ? (
+          <ProfileField
+            label="Pays à rechercher"
+            value={profileDetails.searchCountry}
+            placeholder={profileDetails.country || 'Ex. France, Canada, Sénégal'}
+            onChangeText={(value) => onProfileFieldChange('searchCountry', value)}
+          />
+        ) : null}
         <ProfileCityField
           value={profileDetails.city}
           onChangeText={(value) => onProfileFieldChange('city', value)}
@@ -3894,6 +4470,7 @@ function ProfileScreen({
         activities={activities}
         isPremium={isPremium}
         onAddActivity={onAddActivity}
+        onUpdateActivity={onUpdateActivity}
         onRemoveActivity={onRemoveActivity}
       />
       <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={onPremiumPress}>
@@ -4571,19 +5148,41 @@ function ProfileActivityEditor({
   activities,
   isPremium,
   onAddActivity,
+  onUpdateActivity,
   onRemoveActivity,
 }: {
   activities: ActivityOption[];
   isPremium: boolean;
   onAddActivity: (activity: ActivityOption) => void;
+  onUpdateActivity: (activity: ActivityOption) => void;
   onRemoveActivity: (activityName: string) => void;
 }) {
   const { language } = useLanguage();
+  const [slotNotice, setSlotNotice] = useState('');
   const activityLimit = isPremium ? 10 : 3;
   const availableActivities = activityCatalog.filter(
     (activity) =>
       !activities.some((selected) => selected.activity === activity.activity),
   );
+  const toggleSlotValue = (
+    activity: ActivityOption,
+    field: 'days' | 'times',
+    value: string,
+  ) => {
+    const currentValues = activity[field];
+    const selected = currentValues.includes(value);
+    if (selected && currentValues.length === 1) {
+      setSlotNotice('Conserve au moins un jour et un horaire pour chaque activité.');
+      return;
+    }
+    setSlotNotice('');
+    onUpdateActivity({
+      ...activity,
+      [field]: selected
+        ? currentValues.filter((item) => item !== value)
+        : [...currentValues, value],
+    });
+  };
 
   return (
     <View style={styles.activityEditor}>
@@ -4603,8 +5202,32 @@ function ProfileActivityEditor({
           <View style={styles.activityEditorInfo}>
             <Text style={styles.profileActivityName}>{activity.activity}</Text>
             <Text style={styles.profileActivityAvailability}>
-              {`${activity.days.join(', ')} · ${activity.times.join(', ')}`}
+              {activity.days.length > 0 && activity.times.length > 0
+                ? `${activity.days.join(', ')} · ${activity.times.join(', ')}`
+                : 'Choisis au moins un jour et un horaire.'}
             </Text>
+            <Text style={styles.activitySlotLabel}>Jours possibles</Text>
+            <View style={styles.activitySlotChoices}>
+              {activityDays.map((day) => (
+                <ChoiceChip
+                  key={`${activity.activity}-${day}`}
+                  label={day}
+                  selected={activity.days.includes(day)}
+                  onPress={() => toggleSlotValue(activity, 'days', day)}
+                />
+              ))}
+            </View>
+            <Text style={styles.activitySlotLabel}>Horaires possibles</Text>
+            <View style={styles.activitySlotChoices}>
+              {activityTimes.map((time) => (
+                <ChoiceChip
+                  key={`${activity.activity}-${time}`}
+                  label={time}
+                  selected={activity.times.includes(time)}
+                  onPress={() => toggleSlotValue(activity, 'times', time)}
+                />
+              ))}
+            </View>
           </View>
           <Pressable
             accessibilityRole="button"
@@ -4632,6 +5255,7 @@ function ProfileActivityEditor({
           </Pressable>
         ))}
       </View>
+      {slotNotice ? <Text style={styles.activityProposalStatus}>{slotNotice}</Text> : null}
     </View>
   );
 }
@@ -4905,6 +5529,25 @@ const styles = StyleSheet.create({
   discoverContent: {
     paddingHorizontal: 18,
     paddingBottom: 15,
+  },
+  discoverEmptyState: {
+    flex: 1,
+  },
+  emptyDiscoverySearch: {
+    marginHorizontal: 18,
+    marginTop: 12,
+  },
+  discoverySearchInput: {
+    minHeight: 44,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+    borderRadius: 13,
+    color: '#30252C',
+    backgroundColor: '#FFFFFF',
+    fontSize: 12,
   },
   intro: {
     paddingHorizontal: 4,
@@ -5181,16 +5824,39 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   tabItem: {
-    minWidth: 63,
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3,
+  },
+  tabIconContainer: {
+    position: 'relative',
+    minWidth: 30,
+    alignItems: 'center',
   },
   tabIcon: {
     color: '#6B5E63',
     fontSize: 23,
     lineHeight: 26,
     fontWeight: '600',
+  },
+  tabBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -13,
+    minWidth: 17,
+    height: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    backgroundColor: '#C33B54',
+  },
+  tabBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    lineHeight: 12,
+    fontWeight: '800',
   },
   activeTabIcon: {
     color: '#C33B54',
@@ -5530,6 +6196,18 @@ const styles = StyleSheet.create({
     fontSize: 11,
     marginTop: 4,
   },
+  activitySlotLabel: {
+    color: '#4C4146',
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: 10,
+    marginBottom: 5,
+  },
+  activitySlotChoices: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
   lifestylePill: {
     paddingHorizontal: 11,
     paddingVertical: 7,
@@ -5674,6 +6352,92 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#F3E9E6',
+  },
+  sentLikesCard: {
+    padding: 17,
+    marginTop: 14,
+    borderRadius: 20,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#F3E9E6',
+  },
+  sentLikeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F4EEEC',
+  },
+  sentLikeProfile: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  removeSentLikeButton: {
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 11,
+    borderRadius: 12,
+    backgroundColor: '#FFF0F1',
+  },
+  removeSentLikeText: {
+    color: '#B23C53',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  notificationList: {
+    gap: 8,
+  },
+  notificationItem: {
+    minHeight: 72,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#F3E9E6',
+    backgroundColor: '#FFFFFF',
+  },
+  unreadNotificationItem: {
+    borderColor: '#EDC2CA',
+    backgroundColor: '#FFF6F6',
+  },
+  notificationIcon: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 20,
+    backgroundColor: '#FFF0F1',
+  },
+  notificationIconText: {
+    color: '#B23C53',
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  notificationBody: {
+    flex: 1,
+  },
+  notificationText: {
+    color: '#30252C',
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '700',
+  },
+  notificationDate: {
+    color: '#8B7B82',
+    fontSize: 10,
+    marginTop: 4,
+  },
+  notificationUnreadDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#C33B54',
   },
   avatarStack: {
     flexDirection: 'row',
@@ -6062,7 +6826,8 @@ const styles = StyleSheet.create({
     color: '#6B5E63',
     fontSize: 11,
     lineHeight: 16,
-    marginTop: -7,
+    marginTop: 7,
+    paddingTop: 4,
     marginBottom: 11,
   },
   birthDateRow: {
@@ -6138,6 +6903,33 @@ const styles = StyleSheet.create({
     borderColor: '#EEE3E1',
     borderRadius: 12,
     backgroundColor: '#FFFCFB',
+  },
+  searchScopeOptions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  searchScopeOption: {
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#EEE3E1',
+    backgroundColor: '#FFFCFB',
+  },
+  searchScopeOptionSelected: {
+    borderColor: '#C33B54',
+    backgroundColor: '#FFF0F1',
+  },
+  searchScopeOptionText: {
+    color: '#6B5E63',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  searchScopeOptionTextSelected: {
+    color: '#9B3347',
   },
   distanceRadiusButton: {
     width: 34,
@@ -6408,10 +7200,9 @@ const styles = StyleSheet.create({
     marginBottom: 7,
   },
   activityEditorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 7,
     paddingVertical: 10,
     borderTopWidth: 1,
     borderTopColor: '#F4EEEC',
@@ -6422,6 +7213,7 @@ const styles = StyleSheet.create({
   removeActivityButton: {
     minHeight: 44,
     minWidth: 60,
+    alignSelf: 'flex-end',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 10,
