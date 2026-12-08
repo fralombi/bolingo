@@ -2453,129 +2453,13 @@ function AuthScreen({
   onContinueDemo: () => void;
 }) {
   const { language } = useLanguage();
-  const [selectedMethod, setSelectedMethod] = useState<
-    'google' | 'phone' | 'email' | null
-  >(null);
+  const [selectedMethod, setSelectedMethod] = useState<'email' | null>(null);
   const [isSignUp, setIsSignUp] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [phone, setPhone] = useState('');
-  const [phoneCode, setPhoneCode] = useState('');
-  const [phoneCodeSent, setPhoneCodeSent] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const submitGoogleAuth = async () => {
-    if (!supabaseConfigured) {
-      setFeedback('La configuration Supabase est incomplète.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    setFeedback('');
-    try {
-      const { data, error } = await getSupabaseClient().auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo:
-            Platform.OS === 'web'
-              ? productionAppUrl
-              : Linking.createURL('auth/callback'),
-          skipBrowserRedirect: Platform.OS !== 'web',
-        },
-      });
-      if (error) {
-        throw error;
-      }
-      if (Platform.OS !== 'web') {
-        if (!data.url) {
-          throw new Error('Supabase n’a pas fourni le lien de connexion Google.');
-        }
-        await Linking.openURL(data.url);
-      }
-    } catch (error: unknown) {
-      setFeedback(
-        error instanceof Error
-          ? error.message
-          : 'La connexion Google a échoué. Vérifie la configuration Supabase.',
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const submitPhoneAuth = async () => {
-    const normalizedPhone = phone.trim().replace(/[\s().-]/g, '');
-    if (!/^\+[1-9]\d{7,14}$/.test(normalizedPhone)) {
-      setFeedback('Saisis ton numéro au format international, par exemple +212600000000.');
-      return;
-    }
-    if (!supabaseConfigured) {
-      setFeedback('La configuration Supabase est incomplète.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    setFeedback('');
-    try {
-      const { error } = await getSupabaseClient().auth.signInWithOtp({
-        phone: normalizedPhone,
-        options: { shouldCreateUser: true },
-      });
-      if (error) {
-        throw error;
-      }
-      setPhone(normalizedPhone);
-      setPhoneCodeSent(true);
-      setFeedback('Code envoyé par SMS. Saisis-le ci-dessous pour confirmer ton numéro.');
-    } catch (error: unknown) {
-      setFeedback(
-        error instanceof Error
-          ? error.message
-          : 'Impossible d’envoyer le code SMS. Vérifie la configuration du fournisseur SMS.',
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const verifyPhoneCode = async () => {
-    const normalizedPhone = phone.trim().replace(/[\s().-]/g, '');
-    const token = phoneCode.trim();
-    if (!/^\d{6}$/.test(token)) {
-      setFeedback('Saisis le code à 6 chiffres reçu par SMS.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    setFeedback('');
-    try {
-      const { data, error } = await getSupabaseClient().auth.verifyOtp({
-        phone: normalizedPhone,
-        token,
-        type: 'sms',
-      });
-      if (error) {
-        throw error;
-      }
-      if (!data.user) {
-        throw new Error('Supabase n’a pas retourné de compte utilisateur.');
-      }
-      onAuthSuccess(
-        data.user.id,
-        'Connexion réussie. Le profil de rencontre reste à configurer dans l’application.',
-      );
-    } catch (error: unknown) {
-      setFeedback(
-        error instanceof Error
-          ? error.message
-          : 'Le code SMS n’a pas pu être vérifié.',
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   const submitEmailAuth = async () => {
     const normalizedEmail = email.trim().toLowerCase();
@@ -2672,35 +2556,6 @@ function AuthScreen({
           <Pressable
             accessibilityRole="button"
             onPress={() => {
-              setSelectedMethod('google');
-              setFeedback('');
-              void submitGoogleAuth();
-            }}
-            disabled={isSubmitting}
-            style={styles.authMethodButton}
-          >
-            <Text accessible={false} style={styles.authMethodIcon}>G</Text>
-            <View style={styles.authMethodTextBlock}>
-              <Text style={styles.authMethodTitle}>Continuer avec Google</Text>
-              <Text style={styles.authMethodSubtitle}>Google / Gmail</Text>
-            </View>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              setSelectedMethod('phone');
-              setFeedback('');
-              setPhoneCodeSent(false);
-              setPhoneCode('');
-            }}
-            style={styles.authMethodButton}
-          >
-            <Text accessible={false} style={styles.authMethodIcon}>☎</Text>
-            <Text style={styles.authMethodTitle}>Continuer avec téléphone</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
               setSelectedMethod('email');
               setFeedback('');
             }}
@@ -2710,66 +2565,6 @@ function AuthScreen({
             <Text style={styles.authMethodTitle}>Continuer avec e-mail</Text>
           </Pressable>
         </View>
-
-        {selectedMethod === 'phone' && (
-          <View style={styles.authForm}>
-            <TextInput
-              accessibilityLabel={translateText('Numéro de téléphone', language)}
-              autoComplete="tel"
-              autoCapitalize="none"
-              keyboardType="phone-pad"
-              onChangeText={setPhone}
-              placeholder="+212 6 00 00 00 00"
-              style={styles.authInput}
-              textContentType="telephoneNumber"
-              value={phone}
-              editable={!phoneCodeSent}
-            />
-            {phoneCodeSent && (
-              <TextInput
-                accessibilityLabel={translateText('Code reçu par SMS', language)}
-                autoComplete="one-time-code"
-                keyboardType="number-pad"
-                maxLength={6}
-                onChangeText={setPhoneCode}
-                onSubmitEditing={() => void verifyPhoneCode()}
-                placeholder="Code à 6 chiffres"
-                returnKeyType="go"
-                style={styles.authInput}
-                textContentType="oneTimeCode"
-                value={phoneCode}
-              />
-            )}
-            <Pressable
-              accessibilityRole="button"
-              disabled={isSubmitting}
-              onPress={() => void (phoneCodeSent ? verifyPhoneCode() : submitPhoneAuth())}
-              style={[styles.primaryButton, isSubmitting && styles.disabledButton]}
-            >
-              <Text style={styles.primaryButtonText}>
-                {isSubmitting
-                  ? 'Patiente…'
-                  : phoneCodeSent
-                    ? 'Vérifier le code'
-                    : 'Recevoir un code par SMS'}
-              </Text>
-            </Pressable>
-            {phoneCodeSent && (
-              <Pressable
-                accessibilityRole="button"
-                disabled={isSubmitting}
-                onPress={() => {
-                  setPhoneCodeSent(false);
-                  setPhoneCode('');
-                  setFeedback('');
-                }}
-                style={styles.authModeToggle}
-              >
-                <Text style={styles.authModeToggleText}>Modifier le numéro</Text>
-              </Pressable>
-            )}
-          </View>
-        )}
 
         {selectedMethod === 'email' && (
           <View style={styles.authForm}>
@@ -2855,7 +2650,7 @@ function AuthScreen({
         )}
         <Text style={styles.authDemoNote}>
           {supabaseConfigured
-            ? 'Google, SMS et e-mail utilisent Supabase Auth. Les fournisseurs Google et SMS doivent être activés dans Supabase.'
+            ? 'L’e-mail et le mot de passe utilisent Supabase Auth.'
             : 'La connexion réelle sera activée après la configuration de Supabase.'}
         </Text>
         <Pressable
